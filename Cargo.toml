@@ -1,0 +1,15 @@
+[workspace]
+members = ["core", "firmware", "xtask"]
+default-members = ["xtask"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+debug = 2
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+
+[profile.release.build-override]
+opt-level = 3
+

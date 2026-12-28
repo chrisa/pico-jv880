@@ -1,0 +1,61 @@
+[package]
+name = "jv880-firmware"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+jv880-core = { path = "../core" }
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+embassy-rp = { version = "0.10", features = ["critical-section-impl", "unstable-pac", "time-driver"] }
+rtt-target = "0.6"
+heapless = { version = "0.9", optional = true }
+
+[features]
+default = ["h8-boot", "h8-midi"]
+pico-plus2 = ["embassy-rp/rp235xb"]
+pico2 = ["embassy-rp/rp235xa"]
+full-rom = []
+link-test = []
+link-pcm = ["link-test"]
+link-dma = ["link-test"]
+pcm-spi = ["pcm-ram"]
+h8-replay = ["pico2", "jv880-core/pcm-link"]
+h8-live = ["pico2", "jv880-core/pcm-link"]
+pcm-live = ["pcm-ram", "jv880-core/pcm-link"]
+h8-async = ["h8-live", "dep:heapless"]
+h8-midi = ["h8-async"]
+flash-programmer = ["h8-boot"]
+h8-boot = ["h8-async"]
+pcm-async = ["pcm-live", "jv880-core/pcm-output"]
+pcm-ram = ["pico2", "full-rom", "pcm-dual"]
+pcm-dual = ["jv880-core/pcm-batched"]
+pcm-m33-dsp = ["jv880-core/pcm-m33-dsp"]
+
+[build-dependencies]
+jv880-core = { path = "../core" }
+
+[[bin]]
+
+name = "jv880-pcm-ram"
+path = "src/pcm_ram.rs"
+required-features = ["pcm-ram"]
+test = false
+bench = false
+
+[[bin]]
+
+name = "jv880-h8-live"
+path = "src/h8_live.rs"
+required-features = ["h8-live"]
+test = false
+bench = false
+
+[[bin]]
+
+name = "jv880-programmer"
+path = "src/programmer.rs"
+required-features = ["h8-boot"]
+test = false
+bench = false
