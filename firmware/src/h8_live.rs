@@ -6,6 +6,8 @@ mod clock;
 mod h8_io;
 #[cfg(feature = "h8-async")]
 mod h8_panel;
+#[cfg(feature = "h8-async")]
+mod lcd;
 #[cfg(feature = "h8-boot")]
 mod pcm_boot;
 

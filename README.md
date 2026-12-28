@@ -8,6 +8,8 @@ Waveform provisioning uses the probe-rs Rust library directly, with no GDB or Py
 
 Measured on the connected Pico debug probe at 4 MHz SWD: 77.5 seconds for streaming, programming and verifying all 4 MiB, excluding builds and loading H8 firmware. Both programming CPUs run at the rated 150 MHz. The host-to-H8 transfer takes 76.1 seconds and overlaps H8-to-PCM transfers and flash operations, so the host/probe link currently limits throughput.
 
+During provisioning, H8's LCD shows the current stage, verified block count, percentage and a progress bar. The bar advances only after PCM flash readback passes. H8's spare core updates the display independently of SWD transfers; failures leave an error code, flash offset and stage on screen. On success it shows `PCM verified 100% 64/64` until normal firmware takes over.
+
 Local ROMs are in roms/ and excluded from Git. JV_ROM_DIR overrides this directory. H8 defaults to 360 MHz / 1.30 V and PCM to 400 MHz / 1.50 V.
 
 | H8 GPIO | Connection |
