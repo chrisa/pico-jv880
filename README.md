@@ -2,7 +2,11 @@
 
 Standalone two-Pico-2 firmware extracted from mini-jv880.
 
-Run `cargo run -- --build-only` to build, `cargo run` to program H8, or `cargo run -- --waveforms` to provision PCM flash through H8 first. Both boards must be powered and the probe connected to H8. No BOOTSEL is needed. Provisioning requires probe-rs and gdb-multiarch with Python support and currently takes roughly ten minutes. Builds require the thumbv8m.main-none-eabihf Rust target and arm-none-eabi-objcopy.
+Run `cargo run -- --build-only` to build, `cargo run` to program H8, or `cargo run -- --waveforms` to provision PCM flash through H8 first. Both boards must be powered and the debug probe connected to H8. The wiring below is sufficient: PCM needs neither USB nor a BOOTSEL press. Builds require the thumbv8m.main-none-eabihf Rust target and arm-none-eabi-objcopy; the probe-rs CLI is used to start and monitor normal H8 firmware.
+
+Waveform provisioning uses the probe-rs Rust library directly, with no GDB or Python dependency. The host streams the 4 MiB image through two 64 KiB SRAM buffers on H8 while H8 keeps running. H8 loads a dedicated SRAM flash worker onto PCM using GP10/GP11, then transfers each block over SWD. CRCs protect both transfers; PCM erases, programs and checks every word against its transfer buffer before acknowledging a block. Only after all 64 blocks pass does the host restore and start normal H8 firmware. Progress includes transfer and flash-operation timings. If interrupted, rerun `cargo run -- --waveforms` from the beginning. `cargo run -- --build-only --waveforms` builds both programming images without accessing hardware.
+
+Measured on the connected Pico debug probe at 4 MHz SWD: 77.5 seconds for streaming, programming and verifying all 4 MiB, excluding builds and loading H8 firmware. Both programming CPUs run at the rated 150 MHz. The host-to-H8 transfer takes 76.1 seconds and overlaps H8-to-PCM transfers and flash operations, so the host/probe link currently limits throughput.
 
 Local ROMs are in roms/ and excluded from Git. JV_ROM_DIR overrides this directory. H8 defaults to 360 MHz / 1.30 V and PCM to 400 MHz / 1.50 V.
 

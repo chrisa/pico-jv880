@@ -1,3 +1,4 @@
+mod stream;
 use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 fn run(c: &mut Command) -> Result<(), Box<dyn Error>> {
@@ -61,44 +62,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     run(&mut build("h8-boot,h8-midi", "jv880-h8-live", &mhz, &mv))?;
     let image = root.join(format!("out/pico2-h8-pair-{}-{mhz}.elf", "midi"));
     fs::copy(source.join("jv880-h8-live"), &image)?;
-    if args.iter().any(|a| a == "--build-only") {
-        return Ok(());
-    }
     if args.iter().any(|a| a == "--waveforms") {
         run(&mut build(
-            "flash-programmer",
-            "jv880-programmer",
+            "pcm-programmer",
+            "jv880-pcm-programmer",
             "150",
             "1100",
         ))?;
+        let worker = root.join("out/pico2-pcm-programmer.bin");
+        run(Command::new("arm-none-eabi-objcopy")
+            .args(["-O", "binary"])
+            .arg(source.join("jv880-pcm-programmer"))
+            .arg(&worker))?;
+        let mut programmer_build = build("flash-programmer", "jv880-programmer", "150", "1100");
+        programmer_build.env("JV_PCM_WORKER_BIN", &worker);
+        run(&mut programmer_build)?;
         let programmer = source.join("jv880-programmer");
-        let script = root.join("out/program-waveforms.gdb");
-        // GDB's Python API streams the local file through H8 SRAM, so the
-        // entire 4 MiB waveform image never needs to fit on the H8 board.
-        let done = root.join("out/flash-verified");
-        let _ = fs::remove_file(&done);
-        fs::write(&script, format!(
-            "set pagination off\nset confirm off\nhbreak flash_ready\nhbreak flash_failed\nmonitor reset halt\npython\nimport gdb\nf = open({:?}, 'rb')\ndef wait_block(expected):\n    while True:\n        gdb.execute('continue')\n        gdb.execute('set language c')\n        if 'flash_ready' not in gdb.execute('bt', to_string=True):\n            raise RuntimeError('H8 programmer failed')\n        if int(gdb.parse_and_eval('*(unsigned int*)&FLASH_COMPLETED')) == expected:\n            return\nfor offset in range(0, 4194304, 65536):\n    wait_block(offset // 65536)\n    if 'flash_ready' not in gdb.execute('bt', to_string=True):\n        raise RuntimeError('H8 programmer stopped unexpectedly')\n    gdb.selected_inferior().write_memory(int(gdb.parse_and_eval('&FLASH_BLOCK')), f.read(65536))\n    gdb.selected_inferior().write_memory(int(gdb.parse_and_eval('&FLASH_OFFSET')), offset.to_bytes(4, 'little'))\n    print('PCM flash block', offset // 65536 + 1, '/ 64', flush=True)\nwait_block(64)\nif 'flash_ready' not in gdb.execute('bt', to_string=True):\n    raise RuntimeError('PCM final verification failed')\nopen({:?}, 'w').write('verified')\nprint('PCM waveform flash verified', flush=True)\nend\ndetach\nquit\n", wave.to_string_lossy(), done.to_string_lossy()
-        ))?;
-        run(Command::new("probe-rs")
-            .args(["download", "--chip", "RP235x"])
-            .arg(&programmer))?;
-        run(Command::new("probe-rs")
-            .args([
-                "gdb",
-                "--chip",
-                "RP235x",
-                "--speed",
-                "4000",
-                "--gdb",
-                "gdb-multiarch",
-            ])
-            .arg(&programmer)
-            .args(["--", "-batch", "-x"])
-            .arg(&script))?;
-        if !done.exists() {
-            return Err("PCM waveform programming did not complete".into());
+        if !args.iter().any(|a| a == "--build-only") {
+            stream::program(&programmer, &wave)?;
         }
+    }
+    if args.iter().any(|a| a == "--build-only") {
+        return Ok(());
     }
     run(Command::new("probe-rs")
         .args(["run", "--chip", "RP235x", "--speed", "4000"])

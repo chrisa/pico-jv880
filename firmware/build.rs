@@ -5,6 +5,7 @@ fn main() {
     let full = env::var_os("CARGO_FEATURE_FULL_ROM").is_some();
     let plus = env::var_os("CARGO_FEATURE_PICO_PLUS2").is_some();
     let ram_boot = env::var_os("CARGO_FEATURE_PCM_RAM").is_some();
+    let pcm_programmer = env::var_os("CARGO_FEATURE_PCM_PROGRAMMER").is_some();
     let pico = env::var_os("CARGO_FEATURE_PICO2").is_some();
     assert!(
         plus != pico,
@@ -14,6 +15,24 @@ fn main() {
         !full || plus || ram_boot,
         "Full waveform ROMs require the Pico Plus 2's larger flash"
     );
+    if pcm_programmer {
+        // Worker code/data and stack cannot overlap its SWD transfer regions.
+        let script = include_str!("link.x")
+            .replace("} > RAM AT>FLASH", "} > RAM")
+            .replace("INCLUDE memory.x", "INCLUDE pcm-programmer-memory.x");
+        fs::write(out.join("pcm-programmer.x"), script).unwrap();
+        fs::write(
+            out.join("pcm-programmer-memory.x"),
+            include_str!("pcm-programmer-memory.x"),
+        )
+        .unwrap();
+        println!("cargo:rerun-if-changed=pcm-programmer-memory.x");
+        println!("cargo:rustc-link-search={}", out.display());
+        println!("cargo:rustc-link-arg-bin=jv880-pcm-programmer=-Tpcm-programmer.x");
+        println!("cargo:rustc-link-arg-bin=jv880-pcm-programmer=--nmagic");
+        println!("cargo:rerun-if-changed=link.x");
+        return;
+    }
     let romdir = env::var_os("JV_ROM_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

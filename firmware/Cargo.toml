@@ -26,7 +26,8 @@ h8-live = ["pico2", "jv880-core/pcm-link"]
 pcm-live = ["pcm-ram", "jv880-core/pcm-link"]
 h8-async = ["h8-live", "dep:heapless"]
 h8-midi = ["h8-async"]
-flash-programmer = ["h8-boot"]
+flash-programmer = ["pico2"]
+pcm-programmer = ["pico2"]
 h8-boot = ["h8-async"]
 pcm-async = ["pcm-live", "jv880-core/pcm-output"]
 pcm-ram = ["pico2", "full-rom", "pcm-dual"]
@@ -56,6 +57,13 @@ bench = false
 
 name = "jv880-programmer"
 path = "src/programmer.rs"
-required-features = ["h8-boot"]
+required-features = ["flash-programmer"]
+test = false
+bench = false
+
+[[bin]]
+name = "jv880-pcm-programmer"
+path = "src/pcm_programmer.rs"
+required-features = ["pcm-programmer"]
 test = false
 bench = false

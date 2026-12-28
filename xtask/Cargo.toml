@@ -3,3 +3,7 @@ name = "jv880"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[dependencies]
+object = { version = "0.37", default-features = false, features = ["read", "elf", "std"] }
+probe-rs = "0.31"

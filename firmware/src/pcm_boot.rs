@@ -10,11 +10,17 @@ use embassy_rp::{
     peripherals::{PIN_10, PIN_11},
     Peri,
 };
+#[cfg(not(feature = "flash-programmer"))]
 use rtt_target::rprintln;
 
 // Keep the payload in H8 flash, outside the code/data copied to its SRAM.
 #[link_section = ".rom_assets"]
+#[cfg(not(feature = "flash-programmer"))]
 static IMAGE: [u8; include_bytes!(env!("JV_PCM_BIN")).len()] = *include_bytes!(env!("JV_PCM_BIN"));
+#[cfg(feature = "flash-programmer")]
+#[link_section = ".rom_assets"]
+static IMAGE: [u8; include_bytes!(env!("JV_PCM_WORKER_BIN")).len()] =
+    *include_bytes!(env!("JV_PCM_WORKER_BIN"));
 const SRAM: u32 = 0x2000_0000;
 const _: () = assert!(IMAGE.len() >= 8 && IMAGE.len() <= 512 * 1024 && IMAGE.len() % 4 == 0);
 
@@ -26,6 +32,7 @@ const AP_DRW_READ: u8 = 0x9f;
 const AP_DRW_WRITE: u8 = 0xbb;
 const DHCSR: u32 = 0xe000_edf0;
 
+#[cfg(not(feature = "flash-programmer"))]
 pub fn load(clk: Peri<'static, PIN_10>, io: Peri<'static, PIN_11>) {
     let mut swd = Swd {
         clock: Output::new(clk, Level::Low),
@@ -241,74 +248,141 @@ impl Swd {
     }
 }
 
-// Initial provisioning streams through a 64 KiB H8 mailbox. A ROM-booted
-// PCM SRAM worker calls flash routines while PCM core 1 stays parked.
+// Host streams into two H8-owned slots; PCM has one dedicated SRAM buffer.
 #[cfg(feature = "flash-programmer")]
 pub fn program(clk: Peri<'static, PIN_10>, io: Peri<'static, PIN_11>) -> ! {
+    use crate::{flash_protocol::*, mailbox_read as get, mailbox_write as set};
     let mut swd = Swd {
         clock: Output::new(clk, Level::Low),
         data: Flex::new(io),
     };
     swd.data.set_pull(Pull::Up);
+    set(STAGE, STAGE_CONNECT);
     swd.connect();
+    set(STAGE, STAGE_WORKER);
     assert!(
-        IMAGE.len() <= 0x50000,
-        "PCM image overlaps flash worker buffer"
+        IMAGE.len() <= 0x10000,
+        "PCM worker exceeds reserved image RAM"
     );
     swd.upload();
-    swd.store(pac::WATCHDOG.scratch0().as_ptr() as u32, 0x464c5348);
+    // Control RAM is NOLOAD: clear stale state before starting a fresh worker.
+    swd.store(PCM_CONTROL, PCM_STARTING);
     swd.boot_ram();
-    // Reconnect MEM-AP without resetting the now-running worker.
     delay_us(100_000);
     swd.power_on();
     swd.write(DP_SELECT, 0x2d00);
-    swd.write(AP_CSW, 0x02000012);
-    loop {
-        crate::flash_ready();
-        let offset = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(crate::FLASH_OFFSET)) };
-        assert!(offset < 0x400000 && offset % 65536 == 0);
-        let bytes = unsafe {
-            core::slice::from_raw_parts(core::ptr::addr_of!(crate::FLASH_BLOCK).cast::<u8>(), 65536)
-        };
+    swd.write(AP_CSW, 0x0200_0012);
+    swd.wait_worker(10_000_000);
+    set(STAGE, STAGE_HOST);
+    cortex_m::asm::dmb();
+    set(STATUS, RUNNING);
+    for sequence in 0..BLOCKS {
+        let index = sequence % SLOTS;
+        let slot = slot(index);
+        set(STAGE, STAGE_HOST);
+        set(OFFSET, (sequence * BLOCK_BYTES) as u32);
         let start = now();
-        while swd.fetch(0x20060000) != 1 {
-            assert!(
-                now().wrapping_sub(start) < 10_000_000,
-                "PCM flash worker startup"
-            );
-        }
-        swd.put(0x20050000, bytes);
-        swd.store(0x20060004, offset);
-        swd.store(0x20060000, 2);
-        let start = now();
-        loop {
-            let status = swd.fetch(0x20060000);
-            if status == 1 {
-                break;
+        while get(slot + SLOT_STATE) != READY {
+            if now().wrapping_sub(start) > 60_000_000 {
+                crate::fail(ERR_TIMEOUT, 0);
             }
-            assert_eq!(status, 2, "PCM flash verification failed");
-            assert!(
-                now().wrapping_sub(start) < 10_000_000,
-                "PCM flash worker timeout"
-            );
         }
-        unsafe {
-            core::ptr::write_volatile(
-                core::ptr::addr_of_mut!(crate::FLASH_COMPLETED),
-                offset / 65536 + 1,
-            );
+        cortex_m::asm::dmb();
+        set(slot + SLOT_STATE, BUSY);
+        let offset = get(slot + SLOT_OFFSET);
+        let length = get(slot + SLOT_LENGTH);
+        if get(slot + SLOT_SEQUENCE) != sequence as u32
+            || offset != (sequence * BLOCK_BYTES) as u32
+            || !valid_block(offset, length)
+        {
+            set(slot + SLOT_ERROR, ERR_COMMAND);
+            crate::fail(ERR_COMMAND, sequence as u32);
         }
+        // Host relinquished this slot until DONE; no overlapping references
+        // exist while it writes the other slot through the debug MEM-AP.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of!(crate::FLASH_MAILBOX)
+                    .cast::<u8>()
+                    .add(buffer(index) * 4),
+                BLOCK_BYTES,
+            )
+        };
+        let crc = crc32(bytes);
+        if crc != get(slot + SLOT_CRC) {
+            set(slot + SLOT_ERROR, ERR_CRC);
+            crate::fail(ERR_CRC, crc);
+        }
+        set(STAGE, STAGE_UPLOAD);
+        let start = now();
+        swd.put(PCM_BUFFER, bytes);
+        set(slot + SLOT_UPLOAD_US, now().wrapping_sub(start));
+        swd.store(PCM_CONTROL + (PCM_OFFSET * 4) as u32, offset);
+        swd.store(PCM_CONTROL + (PCM_LENGTH * 4) as u32, length);
+        swd.store(PCM_CONTROL + (PCM_CRC * 4) as u32, crc);
+        swd.read(DP_RDBUFF); // Drain posted writes before publishing the command.
+        set(STAGE, STAGE_FLASH);
+        let start = now();
+        swd.store(PCM_CONTROL, PCM_BUSY);
+        swd.read(DP_RDBUFF);
+        swd.wait_worker(30_000_000);
+        set(slot + SLOT_FLASH_US, now().wrapping_sub(start));
+        for (dst, src) in [
+            (SLOT_ERASE_US, PCM_ERASE_US),
+            (SLOT_PROGRAM_US, PCM_PROGRAM_US),
+            (SLOT_VERIFY_US, PCM_VERIFY_US),
+        ] {
+            set(slot + dst, swd.fetch(PCM_CONTROL + (src * 4) as u32));
+        }
+        set(COMPLETED, sequence as u32 + 1);
+        cortex_m::asm::dmb();
+        set(slot + SLOT_STATE, DONE);
+    }
+    swd.write_bits(0, 8);
+    swd.clock.set_low();
+    swd.data.set_as_input();
+    cortex_m::asm::dmb();
+    set(STATUS, FINISHED);
+    loop {
+        cortex_m::asm::wfe();
     }
 }
 
 #[cfg(feature = "flash-programmer")]
 impl Swd {
+    fn wait_worker(&mut self, timeout: u32) {
+        use crate::flash_protocol::*;
+        let start = now();
+        loop {
+            let state = self.fetch(PCM_CONTROL);
+            if state == PCM_READY {
+                return;
+            }
+            if state == PCM_FAILED {
+                let error = self.fetch(PCM_CONTROL + (PCM_ERROR * 4) as u32);
+                let detail = self.fetch(PCM_CONTROL + (PCM_DETAIL * 4) as u32);
+                crate::fail(error, detail);
+            }
+            if state != PCM_STARTING && state != PCM_BUSY {
+                crate::fail(ERR_WORKER, state);
+            }
+            if now().wrapping_sub(start) > timeout {
+                crate::fail(ERR_TIMEOUT, state);
+            }
+            delay_us(1000);
+        }
+    }
+
     fn put(&mut self, addr: u32, bytes: &[u8]) {
         for (block, bytes) in bytes.chunks(1024).enumerate() {
             self.write(AP_TAR, addr + block as u32 * 1024);
             for chunk in bytes.chunks_exact(4) {
                 self.write(AP_DRW_WRITE, word(chunk));
             }
+            // Force completion and check sticky MEM-AP errors per burst.
+            self.read(DP_RDBUFF);
+            let status = self.read(0x8d);
+            assert_eq!(status & 0xb2, 0, "PCM SWD sticky error {status:08x}");
         }
     }
 }
