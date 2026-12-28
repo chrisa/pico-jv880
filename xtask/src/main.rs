@@ -50,7 +50,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         .env("JV_PCM_BIN", &pcm);
         c
     };
-    run(&mut build("pcm-async", "jv880-pcm-ram", "400", "1500"))?;
+    let pcm_features = if env::var_os("JV_PCM_WINDOW").is_some() {
+        "pcm-async,pcm-window,pcm-m33-dsp"
+    } else {
+        "pcm-async,pcm-m33-dsp"
+    };
+    run(&mut build(pcm_features, "jv880-pcm-ram", "400", "1500"))?;
     let source = root.join(format!("target/{target}/release"));
     fs::copy(source.join("jv880-pcm-ram"), "out/pico2-pcm-pair-400.elf")?;
     run(Command::new("arm-none-eabi-objcopy")

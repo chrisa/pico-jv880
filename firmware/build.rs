@@ -104,6 +104,12 @@ fn main() {
     assert!([1100, 1150, 1200, 1250, 1300, 1350, 1400, 1500, 1600].contains(&mv));
     assert!((1..=64).contains(&cycles));
     if ram_boot {
+        println!("cargo:rerun-if-env-changed=JV_PCM_SLOTS");
+        let slots: usize = env::var("JV_PCM_SLOTS")
+            .unwrap_or_else(|_| "12".into())
+            .parse()
+            .unwrap();
+        assert!((1..=28).contains(&slots));
         if let Some(path) = env::var_os("JV_WAVE_OUT") {
             fs::write(path, &waves).unwrap();
         }
@@ -111,7 +117,7 @@ fn main() {
         let flash_hash = waves.iter().fold(0x811c9dc5u32, |hash, &byte| {
             (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
         });
-        fs::write(out.join("pcm_snapshot.rs"), format!("pub const FLASH_HASH: u32 = {flash_hash};\npub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\n")).unwrap();
+        fs::write(out.join("pcm_snapshot.rs"), format!("pub const PCM_SLOTS: usize = {slots};\npub const FLASH_HASH: u32 = {flash_hash};\npub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\n")).unwrap();
         let script = include_str!("link.x").replace("} > RAM AT>FLASH", "} > RAM");
         fs::write(
             out.join("pcm-ram.x"),

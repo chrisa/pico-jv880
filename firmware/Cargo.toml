@@ -32,6 +32,7 @@ h8-boot = ["h8-async"]
 pcm-async = ["pcm-live", "jv880-core/pcm-output"]
 pcm-ram = ["pico2", "full-rom", "pcm-dual"]
 pcm-dual = ["jv880-core/pcm-batched"]
+pcm-window = ["jv880-core/pcm-window"]
 pcm-m33-dsp = ["jv880-core/pcm-m33-dsp"]
 
 [build-dependencies]

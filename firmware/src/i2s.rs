@@ -13,6 +13,9 @@ bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => InterruptHandler<PIO0>;
 });
 
+// Leave room for the word pulled into the output shift register on enable.
+const QUEUED_FRAMES: u8 = 5;
+
 pub struct Audio {
     sm: StateMachine<'static, PIO0, 0>,
     pub stalls: u32,
@@ -76,12 +79,20 @@ impl Audio {
     pub fn start(&mut self) {
         // Prime the joined TX FIFO with silence. Keep clocks running across
         // subsequent emulated resets, including the benchmark phase changes.
-        while self.sm.tx().level() < 5 {
+        let prime = QUEUED_FRAMES + u8::from(!self.sm.is_enabled());
+        while self.sm.tx().level() < prime {
             self.sm.tx().push(0);
         }
         self.sm.set_enable(true);
         self.sm.tx().stalled();
         self.clear_stats();
+    }
+
+    // Each autopull removes one stereo frame. Level retains multiple missed
+    // pulls, unlike a single PIO flag. Only this core writes the FIFO.
+    #[inline]
+    pub fn frames_due(&mut self) -> u8 {
+        QUEUED_FRAMES.saturating_sub(self.sm.tx().level())
     }
 
     pub fn clear_stats(&mut self) {

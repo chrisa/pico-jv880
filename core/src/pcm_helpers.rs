@@ -170,16 +170,19 @@ pub(crate) fn calc_tv(
     };
 }
 
-/// Multiply a signed 20-bit sample by the two signed coefficient bytes.
-/// Each product is shifted by five, retaining the mixer's rounding bit.
-#[inline(always)]
-pub(crate) fn stereo_mul_shift5(sample: i32, coeff: u16) -> (i32, i32) {
+/// Sign-extend both coefficient bytes into independent halfwords.
+#[inline]
+pub(crate) fn expand_pair(coeff: u16) -> i32 {
     let left = (coeff >> 8) as i8 as i32;
-    let right = coeff as i8 as i32;
-    let sample = sx20(sample);
+    let right = coeff as i8 as i16 as u16;
+    (left << 16) | i32::from(right)
+}
+
+/// Sample is already a signed 20-bit value. Keep the mixer's rounding bit.
+#[inline(always)]
+pub(crate) fn stereo_mul_shift5(sample: i32, packed: i32) -> (i32, i32) {
     #[cfg(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none"))]
     {
-        let packed = (left << 16) | (right & 0xffff);
         let scaled = sample << 11;
         let left_product: i32;
         let right_product: i32;
@@ -201,6 +204,119 @@ pub(crate) fn stereo_mul_shift5(sample: i32, coeff: u16) -> (i32, i32) {
     }
     #[cfg(not(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none")))]
     {
+        let left = packed >> 16;
+        let right = packed as i16 as i32;
         ((sample * left) >> 5, (sample * right) >> 5)
+    }
+}
+
+// One pair of word loads per phase. All three unsigned weights fit in
+// positive signed halfwords. The original LUT remains the source of truth.
+static PHASE_WEIGHTS: [[i32; 2]; 128] = {
+    let mut table = [[0; 2]; 128];
+    let mut i = 0;
+    while i < 128 {
+        let [a, b, c] = [interp_lut[0][i], interp_lut[1][i], interp_lut[2][i]];
+        assert!(a >= 0 && a <= 4095 && b >= 0 && b <= 4095 && c >= 0 && c <= 4095);
+        table[i] = [a | (b << 16), c];
+        i += 1;
+    }
+    table
+};
+
+#[inline(always)]
+pub(crate) fn interpolate_products(phase: usize, deltas: [i32; 3]) -> [i32; 3] {
+    let [ab, c] = PHASE_WEIGHTS[phase];
+    let [x, y, z] = deltas;
+    // (weight << 6) * delta >> 8 = weight * delta >> 2.
+    // SMULW takes bits 47:16. Shifting a signed byte by 14 is exact.
+    #[cfg(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none"))]
+    {
+        let (p, q, r): (i32, i32, i32);
+        // SAFETY: M33 DSP register-only multiplies. Outputs cannot alias
+        // any input still needed by the following instructions.
+        unsafe {
+            core::arch::asm!(
+                "smulwb {p}, {x}, {ab}",
+                "smulwt {q}, {y}, {ab}",
+                "smulwb {r}, {z}, {c}",
+                p = out(reg) p, q = out(reg) q, r = lateout(reg) r,
+                x = in(reg) x << 14, y = in(reg) y << 14, z = in(reg) z << 14,
+                ab = in(reg) ab, c = in(reg) c,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        [p, q, r]
+    }
+    #[cfg(not(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none")))]
+    {
+        [
+            (x * (ab & 0xffff)) >> 2,
+            (y * (ab >> 16)) >> 2,
+            (z * c) >> 2,
+        ]
+    }
+}
+
+// Both raw (delta << 10) and weighted deltas lie in [-131072, 131071].
+// No operand needs 20-bit truncation. Preserve the chip's rounding and
+// saturation at every addition, including negative halfway cases.
+#[inline(always)]
+pub(crate) fn add_delta(acc: i32, delta: i32, shift: i32) -> i32 {
+    let twice = (delta << 1) >> shift;
+    saturate20(acc + ((twice + 1) >> 1))
+}
+
+#[inline(always)]
+pub(crate) fn gain20(sample: i32, gain: i32) -> i32 {
+    let hi = sample * (gain >> 8);
+    let lo = sample * ((gain >> 1) & 127);
+    // hi >> 6 can wrap in 20 bits. lo >> 13 is bounded by 8128.
+    let carry = ((hi >> 5) | (lo >> 12)) & 1;
+    saturate20(sx20(hi >> 6) + (lo >> 13) + carry)
+}
+
+// Bit 0 is the rounding carry. Truncate the operand before adding the
+// carry, since rounding the largest positive 20-bit input can overflow.
+#[inline(always)]
+pub(crate) fn mix20(acc: i32, input: i32) -> i32 {
+    saturate20(acc + sx20(input >> 1) + (input & 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_products_match_original_scaling() {
+        for phase in 0..128 {
+            for delta in -128..=127 {
+                let expected = interp_lut.map(|tap| multi(tap[phase] << 6, delta as i8) >> 8);
+                assert_eq!(interpolate_products(phase, [delta; 3]), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_arithmetic_matches_register_rounding() {
+        for acc in [-524288, -524287, -1, 0, 1, 524286, 524287] {
+            for x in [-2097152, -1048577, -1, 0, 1, 1048575, 2097152] {
+                let raw = addclip20(acc as u32, (x >> 1) as u32, (x & 1) as u32);
+                assert_eq!(mix20(acc, x), sx20(raw as i32));
+            }
+            for gain in (0..32768).step_by(2) {
+                let a = multi(acc, (gain >> 8) as i8);
+                let b = multi(acc, ((gain >> 1) & 127) as i8);
+                let carry = ((a >> 5) | (b >> 12)) & 1;
+                let raw = addclip20((a >> 6) as u32, (b >> 13) as u32, carry as u32);
+                assert_eq!(gain20(acc, gain), sx20(raw as i32));
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_between_taps_is_observable() {
+        let clipped = add_delta(524287, 1, 0);
+        assert_eq!(add_delta(clipped, -1, 0), 524286);
     }
 }

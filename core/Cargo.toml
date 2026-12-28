@@ -9,6 +9,7 @@ trace = []
 pcm-link = []
 pcm-batched = []
 pcm-output = []
+pcm-window = ["pcm-batched"]
 pcm-m33-dsp = []
 pcm-simd = ["dep:fearless_simd", "dep:fearless_simd_macros"]
 

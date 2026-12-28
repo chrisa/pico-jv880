@@ -61,7 +61,6 @@ fn run(controller: Controller, #[cfg(feature = "h8-async")] mut port: h8_panel::
     {
         em.reset(NVRAM);
         port.run(em, 128_000);
-        em.remote_pcm_command(Command::VoiceSlots(12));
         rprintln!("H8 booted, MIDI ready={} traps={}", em.midi_ready, em.traps);
         let mut cursor = 0;
         let mut active = 0;
@@ -101,7 +100,9 @@ fn active_slots(em: &mut Emulator<'_>) -> u8 {
             }))
         };
         rprintln!(
-            "I2S stalls={} drops={} peak={}",
+            "I2S backlogged_steps={} max_backlog_frames={} stalls={} drops={} peak={}",
+            field(16),
+            field(20),
             field(32),
             field(36),
             field(40)

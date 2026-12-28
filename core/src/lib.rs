@@ -26,6 +26,8 @@ mod scheduler;
 #[cfg(feature = "pcm-batched")]
 pub use pcm::PcmVoiceBatch;
 mod pcm_helpers;
+#[cfg(feature = "pcm-window")]
+mod wave_window;
 
 pub mod state;
 pub mod workload;

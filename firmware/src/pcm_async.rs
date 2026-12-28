@@ -37,17 +37,13 @@ struct Timing {
     reads: u32,
     late_reads: u32,
     queue_peak: usize,
-    late_steps: u32,
-    max_deadline_late_us: u32,
+    backlogged_steps: u32,
+    max_backlog_frames: u32,
     steps: u32,
 }
 
 fn reached(current: u32, deadline: u32) -> bool {
     current.wrapping_sub(deadline) as i32 >= 0
-}
-
-fn now() -> u32 {
-    pac::TIMER0.timerawl().read()
 }
 
 fn run_command(em: &mut Emulator<'_>, slots: &mut usize, command: Command) -> Reply {
@@ -124,14 +120,14 @@ pub fn server(
     }; QUEUE_LEN];
     let mut head = 0;
     let mut queued = 0;
-    let mut slots = 12;
+    let mut slots = crate::PCM_SLOTS;
     let mut last_render = None;
-    let mut deadline = None;
+    let mut playing = false;
     let mut timing = Timing::default();
     let mut checksum = 0;
     let mut report = [0u32; 11];
     arm(rx, tx, request, &mut ready);
-    rprintln!("Asynchronous PCM ready, 12 slots at 64000 Hz");
+    rprintln!("Asynchronous PCM ready, {slots} slots, PIO paced at 32000 Hz");
     loop {
         if matches!(state, SpiState::Command)
             && !rx.ctrl_trig().read().busy()
@@ -159,13 +155,13 @@ pub fn server(
             match command {
                 Command::Reset => {
                     run_command(em, &mut slots, Command::Reset);
-                    slots = 12;
+                    slots = crate::PCM_SLOTS;
                     queued = 0;
                     head = 0;
                     last_render = None;
                     timing = Timing::default();
                     audio.start();
-                    deadline = Some(now().wrapping_add(32));
+                    playing = true;
                     irq.set_low();
                     state = reply(0, em.pcm.read_latch, &mut ready);
                 }
@@ -204,8 +200,8 @@ pub fn server(
                                     timing.late_writes,
                                     timing.max_write_late_cycles / 20,
                                     timing.steps,
-                                    timing.late_steps,
-                                    timing.max_deadline_late_us,
+                                    timing.backlogged_steps,
+                                    timing.max_backlog_frames,
                                     timing.queue_peak as u32,
                                     jv880_core::workload::active_masked_voices(
                                         em,
@@ -242,14 +238,30 @@ pub fn server(
                     state = reply(data, extra, &mut ready);
                     if command == Command::ChecksumByte(3) {
                         rprintln!(
-                            "PCM timed writes={} late={} max_late_us={} reads={} late_reads={} queue_peak={} steps={} deadline_misses={} max_deadline_late_us={}",
+                            "PCM timed writes={} late={} max_late_us={} reads={} late_reads={} queue_peak={} steps={} backlogged_steps={} max_backlog_frames={}",
                             timing.writes, timing.late_writes, timing.max_write_late_cycles / 20,
                             timing.reads, timing.late_reads, timing.queue_peak, timing.steps,
-                            timing.late_steps, timing.max_deadline_late_us,
+                            timing.backlogged_steps, timing.max_backlog_frames,
                         );
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // Apply due register traffic first, then replenish one consumed
+        // frame before servicing the next SPI transaction. Recheck commands
+        // between catch-up steps so reads see the correct chip boundary.
+        if playing && audio.frames_due() != 0 {
+            last_render = Some(em.pcm.cycles as u32);
+            let result = run_command(em, &mut slots, Command::Step);
+            audio.submit(em.output);
+            irq.set_level(if result.irq { Level::High } else { Level::Low });
+            timing.steps += 1;
+            let backlog = u32::from(audio.frames_due());
+            if backlog != 0 {
+                timing.backlogged_steps += 1;
+                timing.max_backlog_frames = timing.max_backlog_frames.max(backlog);
             }
         }
 
@@ -263,24 +275,6 @@ pub fn server(
                 state = SpiState::Command;
             } else {
                 state = SpiState::Reply(remaining);
-            }
-        }
-
-        if let Some(due) = deadline {
-            if reached(now(), due) {
-                last_render = Some(em.pcm.cycles as u32);
-                let result = run_command(em, &mut slots, Command::Step);
-                audio.submit(em.output);
-                irq.set_level(if result.irq { Level::High } else { Level::Low });
-                // 31.25 us on average. Keep the original clock across late steps.
-                let next = due.wrapping_add(31 + u32::from(em.frames & 7 == 0));
-                deadline = Some(next);
-                timing.steps += 1;
-                let late = now().wrapping_sub(next) as i32;
-                if late > 0 {
-                    timing.late_steps += 1;
-                    timing.max_deadline_late_us = timing.max_deadline_late_us.max(late as u32);
-                }
             }
         }
     }

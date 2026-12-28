@@ -37,6 +37,9 @@ use crate::pcm_helpers::*;
 use crate::{constants::*, state::*};
 #[cfg(feature = "pcm-batched")]
 pub(crate) struct LiveVoices {
+    #[cfg(feature = "pcm-window")]
+    windows: [crate::wave_window::WaveWindow; 28],
+    routes: [[i32; 2]; 28],
     started: [u32; 28],
     stolen: u32,
     selected: u32,
@@ -45,6 +48,9 @@ pub(crate) struct LiveVoices {
 #[cfg(feature = "pcm-batched")]
 impl LiveVoices {
     pub const EMPTY: Self = Self {
+        #[cfg(feature = "pcm-window")]
+        windows: [crate::wave_window::WaveWindow::EMPTY; 28],
+        routes: [[0; 2]; 28],
         started: [0; 28],
         stolen: 0,
         selected: 0,
@@ -244,10 +250,15 @@ impl Emulator<'_> {
                                         if ((address & (32i32 as u32)) != 0) {
                                             ix = (ix | 8i32);
                                         }
-                                        ();
-                                        self.pcm.ram2[self.pcm.select_channel as usize]
-                                            [ix as usize] = (self.pcm.write_latch as u16);
-                                        ();
+                                        let slot = self.pcm.select_channel as usize;
+                                        let value = self.pcm.write_latch as u16;
+                                        self.pcm.ram2[slot][ix as usize] = value;
+                                        // Pan and effects commit on the low byte, just like RAM2.
+                                        #[cfg(feature = "pcm-batched")]
+                                        if slot < 28 && (1..=2).contains(&ix) {
+                                            self.live.routes[slot][ix as usize - 1] =
+                                                expand_pair(value);
+                                        }
                                     }
                                 }
                             }
@@ -1404,6 +1415,14 @@ impl Emulator<'_> {
                             let (ram1_a, ram1_b) = self.pcm.ram1[..voice_slots].split_at_mut(split);
                             let (ram2_a, ram2_b) = self.pcm.ram2[..voice_slots].split_at_mut(split);
                             let (out_a, out_b) = results[..voice_slots].split_at_mut(split);
+                            #[cfg(feature = "pcm-window")]
+                            let (windows_a, windows_b) =
+                                self.live.windows[..voice_slots].split_at_mut(split);
+                            // Only the live bus guarantees all changes go through PCM_Write.
+                            #[cfg(feature = "pcm-batched")]
+                            let routes = selection.map(|_| &self.live.routes);
+                            #[cfg(not(feature = "pcm-batched"))]
+                            let routes: Option<&[[i32; 2]; 28]> = None;
                             let batch = VoiceInputs {
                                 waves: self.waves,
                                 pitch: &pitch,
@@ -1417,6 +1436,9 @@ impl Emulator<'_> {
                                     selected: mask ^ upper,
                                     ram1: ram1_a,
                                     ram2: ram2_a,
+                                    #[cfg(feature = "pcm-window")]
+                                    windows: windows_a,
+                                    routes: routes.map(|r| &r[0..]),
                                     out: out_a,
                                 },
                                 PcmVoiceBatch {
@@ -1425,11 +1447,15 @@ impl Emulator<'_> {
                                     selected: upper >> split,
                                     ram1: ram1_b,
                                     ram2: ram2_b,
+                                    #[cfg(feature = "pcm-window")]
+                                    windows: windows_b,
+                                    routes: routes.map(|r| &r[split..]),
                                     out: out_b,
                                 },
                             );
                         }
                         let mut slot: i32 = 0i32;
+                        let (mut left, mut right, mut send0, mut send1) = (0, 0, 0, 0);
                         'loop8: while (slot < REG_SLOTS) {
                             let index = slot as usize;
                             let (sampl, sampr, rc0, rc1, irq) = if BATCHED {
@@ -1447,6 +1473,7 @@ impl Emulator<'_> {
                                     self.pcm.tv_counter,
                                     voice_active_all & (1 << index) != 0,
                                     i32::from(step),
+                                    None,
                                 )
                             };
                             {
@@ -1458,162 +1485,49 @@ impl Emulator<'_> {
                                     self.pcm.irq_channel = slot as u32;
                                     self.MCU_GA_SetGAInt(5, 1);
                                 }
-                                let mut next_slot: i32 =
-                                    (if (slot == (REG_SLOTS).wrapping_sub(1i32)) {
-                                        31i32
-                                    } else {
-                                        ((slot).wrapping_add(1i32))
-                                    });
-                                'switch18: {
-                                    match next_slot {
-                                        v if v == (17i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][1i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][1i32 as usize],
-                                                    ((rcadd[0i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[0i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[1i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[1i32 as usize] as u32),
-                                                ((rcadd2[0i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[0i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        v if v == (18i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][3i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][3i32 as usize],
-                                                    ((rcadd[1i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[1i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[1i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[1i32 as usize] as u32),
-                                                ((rcadd2[1i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[1i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        v if v == (21i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][1i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][1i32 as usize],
-                                                    ((rcadd[2i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[2i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[0i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[0i32 as usize] as u32),
-                                                ((rcadd2[2i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[2i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        v if v == (22i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][3i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][3i32 as usize],
-                                                    ((rcadd[3i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[3i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[1i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[1i32 as usize] as u32),
-                                                ((rcadd2[3i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[3i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        v if v == (23i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][1i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][1i32 as usize],
-                                                    ((rcadd[4i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[4i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[0i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[0i32 as usize] as u32),
-                                                ((rcadd2[4i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[4i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        v if v == (31i32 as i32) => {
-                                            self.pcm.ram1[31i32 as usize][3i32 as usize] =
-                                                addclip20(
-                                                    self.pcm.ram1[31i32 as usize][3i32 as usize],
-                                                    ((rcadd[5i32 as usize])
-                                                        .wrapping_shr(1i32 as u32)
-                                                        as u32),
-                                                    ((rcadd[5i32 as usize] & 1i32) as u32),
-                                                );
-                                            self.pcm.rcsum[1i32 as usize] = (addclip20(
-                                                (self.pcm.rcsum[1i32 as usize] as u32),
-                                                ((rcadd2[5i32 as usize]).wrapping_shr(1i32 as u32)
-                                                    as u32),
-                                                ((rcadd2[5i32 as usize] & 1i32) as u32),
-                                            )
-                                                as i32);
-                                            break 'switch18;
-                                        }
-                                        _ => {
-                                            break 'switch18;
-                                        }
+                                // Effects are inserted BEFORE the corresponding slot.
+                                // Keep all four sums signed until the chip state is committed.
+                                match slot {
+                                    16 => {
+                                        left = mix20(left, rcadd[0]);
+                                        send1 = mix20(send1, rcadd2[0]);
                                     }
+                                    17 => {
+                                        right = mix20(right, rcadd[1]);
+                                        send1 = mix20(send1, rcadd2[1]);
+                                    }
+                                    20 => {
+                                        left = mix20(left, rcadd[2]);
+                                        send0 = mix20(send0, rcadd2[2]);
+                                    }
+                                    21 => {
+                                        right = mix20(right, rcadd[3]);
+                                        send1 = mix20(send1, rcadd2[3]);
+                                    }
+                                    22 => {
+                                        left = mix20(left, rcadd[4]);
+                                        send0 = mix20(send0, rcadd2[4]);
+                                    }
+                                    27 => {
+                                        right = mix20(right, rcadd[5]);
+                                        send1 = mix20(send1, rcadd2[5]);
+                                        // RAM1 exposes the mix just before the last voice.
+                                        self.pcm.ram1[31][1] = left as u32 & 0xfffff;
+                                        self.pcm.ram1[31][3] = right as u32 & 0xfffff;
+                                    }
+                                    _ => {}
                                 }
-                                self.pcm.rcsum[0i32 as usize] = (addclip20(
-                                    (self.pcm.rcsum[0i32 as usize] as u32),
-                                    ((rc0).wrapping_shr(1i32 as u32) as u32),
-                                    ((rc0 & 1i32) as u32),
-                                )
-                                    as i32);
-                                self.pcm.rcsum[1i32 as usize] = (addclip20(
-                                    (self.pcm.rcsum[1i32 as usize] as u32),
-                                    ((rc1).wrapping_shr(1i32 as u32) as u32),
-                                    ((rc1 & 1i32) as u32),
-                                )
-                                    as i32);
-                                let mut suml: i32 = (addclip20(
-                                    self.pcm.ram1[31i32 as usize][1i32 as usize],
-                                    (((sampl).wrapping_shr(1i32 as u32)) as u32),
-                                    (((sampl) & 1i32) as u32),
-                                ) as i32);
-                                let mut sumr: i32 = (addclip20(
-                                    self.pcm.ram1[31i32 as usize][3i32 as usize],
-                                    (((sampr).wrapping_shr(1i32 as u32)) as u32),
-                                    (((sampr) & 1i32) as u32),
-                                ) as i32);
-                                if (slot != (REG_SLOTS).wrapping_sub(1i32)) {
-                                    self.pcm.ram1[31i32 as usize][1i32 as usize] = (suml as u32);
-                                    self.pcm.ram1[31i32 as usize][3i32 as usize] = (sumr as u32);
-                                } else {
-                                    self.pcm.accum_l = suml;
-                                    self.pcm.accum_r = sumr;
-                                }
+                                send0 = mix20(send0, rc0);
+                                send1 = mix20(send1, rc1);
+                                left = mix20(left, sampl);
+                                right = mix20(right, sampr);
                             }
-                            {
-                                slot = slot.wrapping_add(1);
-                                slot
-                            };
+                            slot += 1;
                         }
+                        self.pcm.accum_l = left & 0xfffff;
+                        self.pcm.accum_r = right & 0xfffff;
+                        self.pcm.rcsum[0] = send0 & 0xfffff;
+                        self.pcm.rcsum[1] = send1 & 0xfffff;
                     }
                     if (self.pcm.nfs != 0) {
                         self.pcm.ram2[31i32 as usize][7i32 as usize] =
@@ -1634,17 +1548,45 @@ impl Emulator<'_> {
     }
 }
 
+trait WaveSource {
+    fn byte(&mut self, address: u32, scale: bool) -> u8;
+    fn deltas(&mut self, _address: u32) -> Option<u32> {
+        None
+    }
+}
+
+impl WaveSource for &[u8] {
+    #[inline(always)]
+    fn byte(&mut self, address: u32, _: bool) -> u8 {
+        crate::read_wave(self, address)
+    }
+}
+
+#[cfg(feature = "pcm-window")]
+impl WaveSource for (&[u8], &mut crate::wave_window::WaveWindow) {
+    #[inline(always)]
+    fn byte(&mut self, address: u32, scale: bool) -> u8 {
+        self.1.read(self.0, address, scale)
+    }
+
+    #[inline(always)]
+    fn deltas(&mut self, address: u32) -> Option<u32> {
+        self.1.deltas(self.0, address)
+    }
+}
+
 // Render one voice without modifying any other slot or the global mixer.
 // IRQ candidates are committed by the mixer in slot order.
 #[inline(always)]
 fn render_voice(
     ram1: &mut [u32; 8],
     ram2: &mut [u16; 16],
-    waves: &[u8],
+    mut source: impl WaveSource,
     nfs: bool,
     tv_counter: u32,
     keyed: bool,
     step: i32,
+    routes: Option<[i32; 2]>,
 ) -> (i32, i32, i32, i32, bool) {
     let mut okey: i32 = ((((ram2[7i32 as usize] as i32) & 32i32) != 0i32) as i32);
     let mut key: i32 = keyed as i32;
@@ -1690,10 +1632,7 @@ fn render_voice(
     } else {
         (((wave_address).wrapping_add(((nibble_add).wrapping_sub(nibble_subtract)))) & 1048575i32)
     });
-    let mut newnibble: i32 = (crate::read_wave(
-        waves,
-        ((((hiaddr).wrapping_shl(20i32 as u32)) | wave_address) as u32),
-    ) as i32);
+    let mut newnibble: i32 = (source.byte(((hiaddr << 20) | wave_address) as u32, true) as i32);
     let mut newnibble_sel: i32 = (address_b4 ^ (((b6 || !nibble_cmp1) && (okey != 0)) as i32));
     newnibble = (if (newnibble_sel != 0) {
         (((newnibble).wrapping_shr(4i32 as u32)) & 15i32)
@@ -1708,156 +1647,181 @@ fn render_voice(
         ram2[8i32 as usize] =
             ((((ram2[8i32 as usize] as i32) & !16383i32) | (sub_phase & 16383i32)) as u16);
     }
-    let mut address_cnt: i32 = address;
-    let mut samp0: i32 = ((crate::read_wave(
-        waves,
-        ((((hiaddr).wrapping_shl(20i32 as u32)) | address_cnt) as u32),
-    ) as i8) as i32);
-    let mut nibble_cmp2: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
-    let mut address_cmp: bool = (((if b15 { address_loop } else { address_end }) & 1048575i32)
-        == (address_cnt & 1048575i32));
-    let mut next_address: i32 = address_cnt;
-    let mut usenew: bool = !nibble_cmp2;
-    let mut next_b15: bool = b15;
-    let mut address_cnt2: i32 = (if ((kon != 0) || (!b6 && address_cmp)) {
-        (if (!b6 && address_cmp) {
-            address_loop
+    // Forward playback away from the end block cannot turn or loop
+    // during these four reads. All four deltas use the old scale. The
+    // saved address can still enter the next block on a four-step carry.
+    let packed = if !b7 && !b15 && !nibble_cmp1 {
+        source.deltas(((hiaddr << 20) | address) as u32)
+    } else {
+        None
+    };
+    let (
+        [samp0, samp1, samp2, samp3],
+        [nibble_cmp2, nibble_cmp3, nibble_cmp4, nibble_cmp5],
+        next_address,
+        usenew,
+        next_b15,
+    ) = if let Some(word) = packed {
+        let next = (address + sub_phase_of.min(4)) & 0xfffff;
+        let samples = word.to_le_bytes().map(|byte| byte as i8 as i32);
+        (
+            samples,
+            [true; 4],
+            next,
+            (next ^ address) & 0xffff0 != 0,
+            false,
+        )
+    } else {
+        let mut address_cnt: i32 = address;
+        let mut samp0: i32 =
+            ((source.byte(((hiaddr << 20) | address_cnt) as u32, false) as i8) as i32);
+        let mut nibble_cmp2: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
+        let mut address_cmp: bool = (((if b15 { address_loop } else { address_end }) & 1048575i32)
+            == (address_cnt & 1048575i32));
+        let mut next_address: i32 = address_cnt;
+        let mut usenew: bool = !nibble_cmp2;
+        let mut next_b15: bool = b15;
+        let mut address_cnt2: i32 = (if ((kon != 0) || (!b6 && address_cmp)) {
+            (if (!b6 && address_cmp) {
+                address_loop
+            } else {
+                address_cnt
+            })
         } else {
             address_cnt
-        })
-    } else {
-        address_cnt
-    });
-    let mut address_add: i32 = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
-        1i32
-    } else {
-        0i32
-    });
-    let mut address_sub: i32 = (if ((!address_cmp && b6) && b15) {
-        1i32
-    } else {
-        0i32
-    });
-    address_cnt = (if b7 {
-        (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    } else {
-        (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    });
-    b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
-    let mut samp1: i32 = ((crate::read_wave(
-        waves,
-        ((((hiaddr).wrapping_shl(20i32 as u32)) | address_cnt) as u32),
-    ) as i8) as i32);
-    let mut nibble_cmp3: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
-    address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
-        == (address_cnt & 1048575i32));
-    if (sub_phase_of >= 1i32) {
-        next_address = address_cnt;
-        usenew = !nibble_cmp3;
-        next_b15 = b15;
-    }
-    address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
-        (if (!b6 && address_cmp) {
-            address_loop
+        });
+        let mut address_add: i32 = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
+            1i32
+        } else {
+            0i32
+        });
+        let mut address_sub: i32 = (if ((!address_cmp && b6) && b15) {
+            1i32
+        } else {
+            0i32
+        });
+        address_cnt = (if b7 {
+            (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        } else {
+            (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        });
+        b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
+        let mut samp1: i32 =
+            ((source.byte(((hiaddr << 20) | address_cnt) as u32, false) as i8) as i32);
+        let mut nibble_cmp3: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
+        address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
+            == (address_cnt & 1048575i32));
+        if (sub_phase_of >= 1i32) {
+            next_address = address_cnt;
+            usenew = !nibble_cmp3;
+            next_b15 = b15;
+        }
+        address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
+            (if (!b6 && address_cmp) {
+                address_loop
+            } else {
+                address_cnt
+            })
         } else {
             address_cnt
-        })
-    } else {
-        address_cnt
-    });
-    address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
-        1i32
-    } else {
-        0i32
-    });
-    address_sub = (if ((!address_cmp && b6) && b15) {
-        1i32
-    } else {
-        0i32
-    });
-    address_cnt = (if b7 {
-        (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    } else {
-        (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    });
-    b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
-    let mut samp2: i32 = ((crate::read_wave(
-        waves,
-        ((((hiaddr).wrapping_shl(20i32 as u32)) | address_cnt) as u32),
-    ) as i8) as i32);
-    let mut nibble_cmp4: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
-    address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
-        == (address_cnt & 1048575i32));
-    if (sub_phase_of >= 2i32) {
-        next_address = address_cnt;
-        usenew = !nibble_cmp4;
-        next_b15 = b15;
-    }
-    address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
-        (if (!b6 && address_cmp) {
-            address_loop
+        });
+        address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
+            1i32
+        } else {
+            0i32
+        });
+        address_sub = (if ((!address_cmp && b6) && b15) {
+            1i32
+        } else {
+            0i32
+        });
+        address_cnt = (if b7 {
+            (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        } else {
+            (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        });
+        b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
+        let mut samp2: i32 =
+            ((source.byte(((hiaddr << 20) | address_cnt) as u32, false) as i8) as i32);
+        let mut nibble_cmp4: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
+        address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
+            == (address_cnt & 1048575i32));
+        if (sub_phase_of >= 2i32) {
+            next_address = address_cnt;
+            usenew = !nibble_cmp4;
+            next_b15 = b15;
+        }
+        address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
+            (if (!b6 && address_cmp) {
+                address_loop
+            } else {
+                address_cnt
+            })
         } else {
             address_cnt
-        })
-    } else {
-        address_cnt
-    });
-    address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
-        1i32
-    } else {
-        0i32
-    });
-    address_sub = (if ((!address_cmp && b6) && b15) {
-        1i32
-    } else {
-        0i32
-    });
-    address_cnt = (if b7 {
-        (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    } else {
-        (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    });
-    let mut samp3: i32 = ((crate::read_wave(
-        waves,
-        ((((hiaddr).wrapping_shl(20i32 as u32)) | address_cnt) as u32),
-    ) as i8) as i32);
-    let mut nibble_cmp5: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
-    address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
-        == (address_cnt & 1048575i32));
-    if (sub_phase_of >= 3i32) {
-        next_address = address_cnt;
-        usenew = !nibble_cmp5;
-        next_b15 = b15;
-    }
-    address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
-        (if (!b6 && address_cmp) {
-            address_loop
+        });
+        address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
+            1i32
+        } else {
+            0i32
+        });
+        address_sub = (if ((!address_cmp && b6) && b15) {
+            1i32
+        } else {
+            0i32
+        });
+        address_cnt = (if b7 {
+            (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        } else {
+            (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        });
+        let mut samp3: i32 =
+            ((source.byte(((hiaddr << 20) | address_cnt) as u32, false) as i8) as i32);
+        let mut nibble_cmp5: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
+        address_cmp = (((if b15 { address_loop } else { address_end }) & 1048575i32)
+            == (address_cnt & 1048575i32));
+        if (sub_phase_of >= 3i32) {
+            next_address = address_cnt;
+            usenew = !nibble_cmp5;
+            next_b15 = b15;
+        }
+        address_cnt2 = (if ((kon != 0) || (!b6 && address_cmp)) {
+            (if (!b6 && address_cmp) {
+                address_loop
+            } else {
+                address_cnt
+            })
         } else {
             address_cnt
-        })
-    } else {
-        address_cnt
-    });
-    address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
-        1i32
-    } else {
-        0i32
-    });
-    address_sub = (if ((!address_cmp && b6) && b15) {
-        1i32
-    } else {
-        0i32
-    });
-    address_cnt = (if b7 {
-        (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    } else {
-        (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
-    });
-    let mut nibble_cmp6: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
-    if (sub_phase_of >= 4i32) {
-        next_address = address_cnt;
-        usenew = !nibble_cmp6;
-    }
+        });
+        address_add = (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
+            1i32
+        } else {
+            0i32
+        });
+        address_sub = (if ((!address_cmp && b6) && b15) {
+            1i32
+        } else {
+            0i32
+        });
+        address_cnt = (if b7 {
+            (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        } else {
+            (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub)))) & 1048575i32)
+        });
+        let mut nibble_cmp6: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
+        if (sub_phase_of >= 4i32) {
+            next_address = address_cnt;
+            usenew = !nibble_cmp6;
+        }
+        (
+            [samp0, samp1, samp2, samp3],
+            [nibble_cmp2, nibble_cmp3, nibble_cmp4, nibble_cmp5],
+            next_address,
+            usenew,
+            next_b15,
+        )
+    };
     if ((active != 0) && (nfs)) {
         ram1[4i32 as usize] = (next_address as u32);
     }
@@ -1866,94 +1830,35 @@ fn render_voice(
             | ((next_b15 as i32).wrapping_shl(15i32 as u32)))
             as u16);
     }
-    let mut reference: i32 = (ram1[5i32 as usize] as i32);
-    let mut preshift: i32 = ((samp0).wrapping_shl(10i32 as u32));
-    let mut select_nibble: i32 = (if nibble_cmp2 { old_nib } else { newnibble });
-    let mut shift: i32 = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    let mut shifted: i32 = ((preshift).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    if (sub_phase_of >= 1i32) {
-        reference = (addclip20(
-            (reference as u32),
-            (((shifted).wrapping_shr(1i32 as u32)) as u32),
-            ((shifted & 1i32) as u32),
-        ) as i32);
+    let old_shift = (10 - old_nib) & 15;
+    let new_shift = (10 - newnibble) & 15;
+    let shift = |same| if same { old_shift } else { new_shift };
+    let s0 = shift(nibble_cmp2);
+    let s1 = shift(nibble_cmp3);
+    let s2 = shift(nibble_cmp4);
+    let initial = sx20(ram1[5] as i32);
+    let mut reference = initial;
+    if sub_phase_of >= 1 {
+        reference = add_delta(reference, samp0 << 10, s0);
     }
-    preshift = ((samp1).wrapping_shl(10i32 as u32));
-    select_nibble = (if nibble_cmp3 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    shifted = ((preshift).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    if (sub_phase_of >= 2i32) {
-        reference = (addclip20(
-            (reference as u32),
-            (((shifted).wrapping_shr(1i32 as u32)) as u32),
-            ((shifted & 1i32) as u32),
-        ) as i32);
+    if sub_phase_of >= 2 {
+        reference = add_delta(reference, samp1 << 10, s1);
     }
-    preshift = ((samp2).wrapping_shl(10i32 as u32));
-    select_nibble = (if nibble_cmp4 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    shifted = ((preshift).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    if (sub_phase_of >= 3i32) {
-        reference = (addclip20(
-            (reference as u32),
-            (((shifted).wrapping_shr(1i32 as u32)) as u32),
-            ((shifted & 1i32) as u32),
-        ) as i32);
+    if sub_phase_of >= 3 {
+        reference = add_delta(reference, samp2 << 10, s2);
     }
-    preshift = ((samp3).wrapping_shl(10i32 as u32));
-    select_nibble = (if nibble_cmp5 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    shifted = ((preshift).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    if (sub_phase_of >= 4i32) {
-        reference = (addclip20(
-            (reference as u32),
-            (((shifted).wrapping_shr(1i32 as u32)) as u32),
-            ((shifted & 1i32) as u32),
-        ) as i32);
+    if sub_phase_of >= 4 {
+        reference = add_delta(reference, samp3 << 10, shift(nibble_cmp5));
     }
-    let mut test: i32 = (ram1[5i32 as usize] as i32);
-    let mut step0: i32 = ((multi(
-        (interp_lut[0i32 as usize][interp_ratio as usize]).wrapping_shl(6i32 as u32),
-        (samp0 as i8),
-    ))
-    .wrapping_shr(8i32 as u32));
-    select_nibble = (if nibble_cmp2 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    step0 = ((step0).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    test = (addclip20(
-        (test as u32),
-        ((step0).wrapping_shr(1i32 as u32) as u32),
-        ((step0 & 1i32) as u32),
-    ) as i32);
-    let mut step1: i32 = ((multi(
-        (interp_lut[1i32 as usize][interp_ratio as usize]).wrapping_shl(6i32 as u32),
-        (samp1 as i8),
-    ))
-    .wrapping_shr(8i32 as u32));
-    select_nibble = (if nibble_cmp3 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    step1 = ((step1).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
-    test = (addclip20(
-        (test as u32),
-        ((step1).wrapping_shr(1i32 as u32) as u32),
-        ((step1 & 1i32) as u32),
-    ) as i32);
-    let mut step2: i32 = ((multi(
-        (interp_lut[2i32 as usize][interp_ratio as usize]).wrapping_shl(6i32 as u32),
-        (samp2 as i8),
-    ))
-    .wrapping_shr(8i32 as u32));
-    select_nibble = (if nibble_cmp4 { old_nib } else { newnibble });
-    shift = (((10i32).wrapping_sub(select_nibble)) & 15i32);
-    step2 = ((step2).wrapping_shl(1i32 as u32)).wrapping_shr(shift as u32);
+    // Interpolation starts from the previous reference, independently
+    // of how many whole samples the phase accumulator advanced.
+    let [p0, p1, p2] = interpolate_products(interp_ratio as usize, [samp0, samp1, samp2]);
+    let test = add_delta(initial, p0, s0);
+    let test = add_delta(test, p1, s1);
+    let test = add_delta(test, p2, s2);
     let mut reg1: i32 = (ram1[1i32 as usize] as i32);
     let mut reg3: i32 = (ram1[3i32 as usize] as i32);
     let mut reg2_6: i32 = (((ram2[6i32 as usize] as i32).wrapping_shr(8i32 as u32)) & 127i32);
-    test = (addclip20(
-        (test as u32),
-        ((step2).wrapping_shr(1i32 as u32) as u32),
-        ((step2 & 1i32) as u32),
-    ) as i32);
     let mut filter: i32 = (ram2[11i32 as usize] as i32);
     {
         let mut mult1: i32 =
@@ -1968,8 +1873,7 @@ fn render_voice(
         let mut subvar: i32 = ((v1).wrapping_add(((mult3).wrapping_shr(6i32 as u32))))
             .wrapping_add((((mult3).wrapping_shr(5i32 as u32)) & 1i32));
         ram1[3i32 as usize] = saturate20(v1) as u32;
-        let mut tests: i32 = ((test).wrapping_shl(12i32 as u32)).wrapping_shr(12i32 as u32);
-        let mut v3: i32 = (tests).wrapping_sub(subvar);
+        let v3 = test.wrapping_sub(subvar);
         let mut mult4: i32 =
             (v3).wrapping_mul(((((filter).wrapping_shr(8i32 as u32)) as i8) as i32));
         let mut mult5: i32 =
@@ -1979,7 +1883,7 @@ fn render_voice(
         let mut v5: i32 = ((v4).wrapping_add(((mult5).wrapping_shr(13i32 as u32))))
             .wrapping_add((((mult5).wrapping_shr(12i32 as u32)) & 1i32));
         ram1[1i32 as usize] = saturate20(v5) as u32;
-        ram1[5i32 as usize] = (reference as u32);
+        ram1[5] = reference as u32 & 0xfffff;
         let irq = ((((active != 0) && (((ram2[6i32 as usize] as i32) & 1i32) != 0))
             && !(((ram2[8i32 as usize] as i32) & 16384i32) != 0))
             && (irq_flag != 0));
@@ -2022,40 +1926,15 @@ fn render_voice(
         } else {
             (v3 as u32)
         }) as i32);
-        let mut multiv1: i32 = multi(sample, (((volmul1).wrapping_shr(8i32 as u32)) as i8));
-        let mut multiv2: i32 = multi(
-            sample,
-            ((((volmul1).wrapping_shr(1i32 as u32)) & 127i32) as i8),
-        );
-        let mut sample2: i32 = (addclip20(
-            ((multiv1).wrapping_shr(6i32 as u32) as u32),
-            ((multiv2).wrapping_shr(13i32 as u32) as u32),
-            (((((multiv2).wrapping_shr(12i32 as u32)) | ((multiv1).wrapping_shr(5i32 as u32)))
-                & 1i32) as u32),
-        ) as i32);
-        let mut multiv3: i32 = multi(sample2, (((volmul2).wrapping_shr(8i32 as u32)) as i8));
-        let mut multiv4: i32 = multi(
-            sample2,
-            ((((volmul2).wrapping_shr(1i32 as u32)) & 127i32) as i8),
-        );
-        let mut sample3: i32 = (addclip20(
-            ((multiv3).wrapping_shr(6i32 as u32) as u32),
-            ((multiv4).wrapping_shr(13i32 as u32) as u32),
-            (((((multiv4).wrapping_shr(12i32 as u32)) | ((multiv3).wrapping_shr(5i32 as u32)))
-                & 1i32) as u32),
-        ) as i32);
-        let mut pan: i32 = (if (active != 0) {
-            (ram2[1i32 as usize] as i32)
+        let sample2 = gain20(sx20(sample), volmul1);
+        let sample3 = gain20(sample2, volmul2);
+        let [pan, rc] = if active != 0 {
+            routes.unwrap_or_else(|| [expand_pair(ram2[1]), expand_pair(ram2[2])])
         } else {
-            0i32
-        });
-        let mut rc: i32 = (if (active != 0) {
-            (ram2[2i32 as usize] as i32)
-        } else {
-            0i32
-        });
-        let (sampl, sampr) = stereo_mul_shift5(sample3, pan as u16);
-        let (rc0, rc1) = stereo_mul_shift5(sample3, rc as u16);
+            [0; 2]
+        };
+        let (sampl, sampr) = stereo_mul_shift5(sample3, pan);
+        let (rc0, rc1) = stereo_mul_shift5(sample3, rc);
         if ((key != 0) && (nfs)) {
             ram2[7i32 as usize] = (((ram2[7i32 as usize] as i32) & !61472i32) as u16);
             ram2[7i32 as usize] = (((ram2[7i32 as usize] as i32)
@@ -2099,6 +1978,9 @@ pub struct PcmVoiceBatch<'a> {
     selected: u32,
     ram1: &'a mut [[u32; 8]],
     ram2: &'a mut [[u16; 16]],
+    #[cfg(feature = "pcm-window")]
+    windows: &'a mut [crate::wave_window::WaveWindow],
+    routes: Option<&'a [[i32; 2]]>,
     out: &'a mut [VoiceMix],
 }
 
@@ -2110,15 +1992,37 @@ impl PcmVoiceBatch<'_> {
             selected &= selected - 1;
             let ram1 = &mut self.ram1[slot];
             let ram2 = &mut self.ram2[slot];
+            #[cfg(feature = "pcm-window")]
+            let window = &mut self.windows[slot];
             self.out[slot] = render_voice(
                 ram1,
                 ram2,
+                #[cfg(feature = "pcm-window")]
+                (self.batch.waves, window),
+                #[cfg(not(feature = "pcm-window"))]
                 self.batch.waves,
                 self.batch.nfs,
                 self.batch.tv_counter,
                 self.keys & (1 << slot) != 0,
                 self.batch.pitch[(ram2[7] & 31) as usize].into(),
+                self.routes.map(|r| r[slot]),
             );
         }
     }
+}
+
+#[cfg(all(test, feature = "pcm-batched"))]
+#[test]
+fn routing_follows_ram2_commit_and_reset() {
+    let mut em = Emulator::new(&[], &[], &[]);
+    em.PCM_Write(0x3e, 27);
+    em.PCM_Write(0x12, 0x80);
+    assert_eq!(em.live.routes[27], [0, 0]);
+    em.PCM_Write(0x13, 0x7f);
+    em.PCM_Write(0x14, 1);
+    em.PCM_Write(0x15, 0xff);
+    assert_eq!(em.live.routes[27], [(-128 << 16) | 127, 0x1ffff]);
+    assert_eq!(em.pcm.ram2[27][1..3], [0x807f, 0x1ff]);
+    em.PCM_Reset();
+    assert_eq!(em.live.routes[27], [0, 0]);
 }
