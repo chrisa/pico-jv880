@@ -35,9 +35,8 @@
 // Initial translation from the local C++ core; see tools/port_core.py.
 use crate::pcm_helpers::*;
 use crate::{constants::*, state::*};
-#[cfg(feature = "pcm-batched")]
+
 pub(crate) struct LiveVoices {
-    #[cfg(feature = "pcm-window")]
     windows: [crate::wave_window::WaveWindow; 28],
     results: [VoiceMix; 28],
     rendered: u32,
@@ -48,10 +47,8 @@ pub(crate) struct LiveVoices {
     selected: u32,
 }
 
-#[cfg(feature = "pcm-batched")]
 impl LiveVoices {
     pub const EMPTY: Self = Self {
-        #[cfg(feature = "pcm-window")]
         windows: [crate::wave_window::WaveWindow::EMPTY; 28],
         results: [(0, 0, 0, 0, false); 28],
         rendered: 0,
@@ -79,7 +76,6 @@ impl LiveVoices {
 impl Emulator<'_> {
     #[inline]
     pub(crate) fn pcm_bus_read(&mut self, address: u8) -> u8 {
-        #[cfg(feature = "pcm-link")]
         if let Some(data) = self.remote_pcm_command(crate::pcm_link::Command::Read(address)) {
             return data;
         }
@@ -88,7 +84,6 @@ impl Emulator<'_> {
 
     #[inline]
     pub(crate) fn pcm_bus_write(&mut self, address: u8, data: u8) {
-        #[cfg(feature = "pcm-link")]
         if self
             .remote_pcm_command(crate::pcm_link::Command::Write(address, data))
             .is_some()
@@ -104,7 +99,7 @@ impl Emulator<'_> {
         // JV writes the low byte of RAM2[7] with the old-key bit clear
         // when programming a new tone. Subsequent envelope writes (0x19)
         // continue throughout release and must not revive a stolen tone.
-        #[cfg(feature = "pcm-batched")]
+
         if address == 0x1f && data & 0x20 == 0 && self.pcm.select_channel < 28 {
             let slot = self.pcm.select_channel as usize;
             self.live.started[slot] = self.frames as u32;
@@ -273,7 +268,7 @@ impl Emulator<'_> {
                                         let value = self.pcm.write_latch as u16;
                                         self.pcm.ram2[slot][ix as usize] = value;
                                         // Pitch, pan and sends commit on the low byte.
-                                        #[cfg(feature = "pcm-batched")]
+
                                         if ix == 0 {
                                             self.live.pitch[slot] = value;
                                         } else if slot < 28 && (1..=2).contains(&ix) {
@@ -383,7 +378,7 @@ impl Emulator<'_> {
     #[inline]
     pub fn PCM_Reset(&mut self) {
         self.pcm = PcmState::ZERO;
-        #[cfg(feature = "pcm-batched")]
+
         {
             self.live = LiveVoices::EMPTY;
         }
@@ -398,40 +393,28 @@ impl Emulator<'_> {
     }
     #[inline]
     pub fn PCM_Update(&mut self, cycles_target: u64) {
-        self.pcm_update::<{ cfg!(feature = "pcm-simd") }>(cycles_target);
-    }
-
-    /// Keep the scalar reference callable in the host SIMD benchmark.
-    #[cfg(feature = "pcm-simd")]
-    pub fn pcm_update_scalar(&mut self, cycles_target: u64) {
-        self.pcm_update::<false>(cycles_target);
-    }
-
-    #[cfg(feature = "pcm-batched")]
-    pub fn pcm_update_single_core(&mut self, cycles_target: u64, voice_slots: usize) {
-        self.pcm_update_impl::<false, false>(cycles_target, voice_slots, None, |_, _| {});
+        self.pcm_update(cycles_target);
     }
 
     /// Run the voice groups independently. The callback must finish both
     /// groups before returning, so clipping and IRQs can commit in slot order.
-    #[cfg(feature = "pcm-batched")]
+
     pub fn pcm_update_with_workers(
         &mut self,
         cycles_target: u64,
         voice_slots: usize,
         workers: impl FnMut(PcmVoiceBatch<'_>, PcmVoiceBatch<'_>),
     ) {
-        self.pcm_update_impl::<false, true>(cycles_target, voice_slots, None, workers);
+        self.pcm_update_impl(cycles_target, voice_slots, None, workers);
     }
 
-    #[cfg(feature = "pcm-batched")]
     pub fn live_voice_mask(&self) -> u32 {
         self.live.selected
     }
 
     // A fading tone can retain a nonzero target for hundreds of ms.
     // Steal oldest first within each class, regardless of hardware row.
-    #[cfg(feature = "pcm-batched")]
+
     fn select_live_voices(&mut self, budget: usize) -> u32 {
         let mut wanted = 0u32;
         let mut tails = 0u32;
@@ -469,7 +452,6 @@ impl Emulator<'_> {
         mask
     }
 
-    #[cfg(feature = "pcm-batched")]
     pub fn pcm_update_live(
         &mut self,
         cycles_target: u64,
@@ -479,24 +461,19 @@ impl Emulator<'_> {
         #[cfg(feature = "pcm-profile")]
         crate::pcm_trace_stage(0, 1);
         let mask = self.select_live_voices(budget);
-        self.pcm_update_impl::<false, true>(cycles_target, 28, Some(mask), workers);
+        self.pcm_update_impl(cycles_target, 28, Some(mask), workers);
     }
 
     #[inline]
-    fn pcm_update<const SIMD: bool>(&mut self, cycles_target: u64) {
-        self.pcm_update_impl::<SIMD, { cfg!(feature = "pcm-batched") }>(
-            cycles_target,
-            28,
-            None,
-            |first, second| {
-                first.render();
-                second.render();
-            },
-        );
+    fn pcm_update(&mut self, cycles_target: u64) {
+        self.pcm_update_impl(cycles_target, 28, None, |first, second| {
+            first.render();
+            second.render();
+        });
     }
 
     #[inline]
-    fn pcm_update_impl<const SIMD: bool, const BATCHED: bool>(
+    fn pcm_update_impl(
         &mut self,
         cycles_target: u64,
         voice_slots: usize,
@@ -617,43 +594,31 @@ impl Emulator<'_> {
                             & (16383i32 as u32));
                     }
                     let (mut rcadd, mut rcadd2) = ([0; 6], [0; 6]);
-                    if !BATCHED || SIMD {
-                        (rcadd, rcadd2) = PcmEffects::new(&mut self.pcm).render();
-                    }
-                    #[cfg(feature = "pcm-simd")]
-                    if SIMD {
-                        self.render_simd_voices(voice_active_all as u32, rcadd, rcadd2);
-                    }
-                    if !SIMD {
-                        #[cfg(not(feature = "pcm-batched"))]
-                        let mut results = [VoiceMix::default(); REG_SLOTS as usize];
-                        if BATCHED {
+
+                    {
+                        {
                             // Core 0 runs effects as well as its voices. Give core 1
                             // one extra voice from each half to balance that work.
                             // Rows remain disjoint and reduction retains slot order.
                             let mask = selection.unwrap_or((1 << voice_slots) - 1);
-                            #[cfg(feature = "pcm-batched")]
+
                             self.live.prepare_results(mask);
                             // Only the live bus commits every pitch through PCM_Write.
                             // Other callers can edit RAM2 directly between steps.
                             let snapshot;
-                            #[cfg(feature = "pcm-batched")]
+
                             let cached = selection.map(|_| &self.live.pitch);
-                            #[cfg(not(feature = "pcm-batched"))]
-                            let cached: Option<&[u16; 32]> = None;
+
                             let pitch = if let Some(pitch) = cached {
                                 pitch
                             } else {
                                 snapshot = self.pcm.ram2.map(|row| row[0]);
                                 &snapshot
                             };
-                            #[cfg(feature = "pcm-batched")]
+
                             let results = &mut self.live.results;
                             let mut upper = mask;
-                            let reserve = option_env!("JV_PCM_CORE0_RESERVE")
-                                .map(|value| value.parse::<u32>().unwrap())
-                                .unwrap_or(1);
-                            for _ in 0..(mask.count_ones() / 2).saturating_sub(reserve) {
+                            for _ in 0..(mask.count_ones() / 2).saturating_sub(1) {
                                 upper &= upper - 1;
                             }
                             let split = if upper == 0 {
@@ -666,14 +631,13 @@ impl Emulator<'_> {
                             let (ram1_a, ram1_b) = voices1[..voice_slots].split_at_mut(split);
                             let (ram2_a, ram2_b) = voices2[..voice_slots].split_at_mut(split);
                             let (out_a, out_b) = results[..voice_slots].split_at_mut(split);
-                            #[cfg(feature = "pcm-window")]
+
                             let (windows_a, windows_b) =
                                 self.live.windows[..voice_slots].split_at_mut(split);
                             // Only the live bus guarantees all changes go through PCM_Write.
-                            #[cfg(feature = "pcm-batched")]
+
                             let routes = selection.map(|_| &self.live.routes);
-                            #[cfg(not(feature = "pcm-batched"))]
-                            let routes: Option<&[[i32; 2]; 28]> = None;
+
                             let batch = VoiceInputs {
                                 waves: self.waves,
                                 pitch,
@@ -700,7 +664,7 @@ impl Emulator<'_> {
                                     selected: mask ^ upper,
                                     ram1: ram1_a,
                                     ram2: ram2_a,
-                                    #[cfg(feature = "pcm-window")]
+
                                     windows: windows_a,
                                     routes: routes.map(|r| &r[0..]),
                                     out: out_a,
@@ -712,7 +676,7 @@ impl Emulator<'_> {
                                     selected: upper >> split,
                                     ram1: ram1_b,
                                     ram2: ram2_b,
-                                    #[cfg(feature = "pcm-window")]
+
                                     windows: windows_b,
                                     routes: routes.map(|r| &r[split..]),
                                     out: out_b,
@@ -730,26 +694,7 @@ impl Emulator<'_> {
                             ($end:expr) => {
                                 while slot < $end {
                                     let index = slot as usize;
-                                    let (sampl, sampr, rc0, rc1, irq) = if BATCHED {
-                                        #[cfg(feature = "pcm-batched")]
-                                        let results = &self.live.results;
-                                        results[index]
-                                    } else if index >= voice_slots {
-                                        VoiceMix::default()
-                                    } else {
-                                        let step = self.pcm.ram2
-                                            [(self.pcm.ram2[index][7] & 31) as usize][0];
-                                        render_voice(
-                                            &mut self.pcm.ram1[index],
-                                            &mut self.pcm.ram2[index],
-                                            self.waves,
-                                            self.pcm.nfs != 0,
-                                            self.pcm.tv_counter,
-                                            voice_active_all & (1 << index) != 0,
-                                            i32::from(step),
-                                            None,
-                                        )
-                                    };
+                                    let (sampl, sampr, rc0, rc1, irq) = self.live.results[index];
                                     {
                                         if irq && self.pcm.irq_assert == 0 {
                                             if self.pcm.nfs != 0 {
@@ -1477,7 +1422,6 @@ impl WaveSource for &[u8] {
     }
 }
 
-#[cfg(feature = "pcm-window")]
 impl WaveSource for (&[u8], &mut crate::wave_window::WaveWindow) {
     #[inline(always)]
     fn byte(&mut self, address: u32, scale: bool) -> u8 {
@@ -1897,7 +1841,7 @@ pub struct PcmVoiceBatch<'a> {
     selected: u32,
     ram1: &'a mut [[u32; 8]],
     ram2: &'a mut [[u16; 16]],
-    #[cfg(feature = "pcm-window")]
+
     windows: &'a mut [crate::wave_window::WaveWindow],
     routes: Option<&'a [[i32; 2]]>,
     out: &'a mut [VoiceMix],
@@ -1920,15 +1864,12 @@ impl PcmVoiceBatch<'_> {
             selected &= selected - 1;
             let ram1 = &mut self.ram1[slot];
             let ram2 = &mut self.ram2[slot];
-            #[cfg(feature = "pcm-window")]
+
             let window = &mut self.windows[slot];
             self.out[slot] = render_voice(
                 ram1,
                 ram2,
-                #[cfg(feature = "pcm-window")]
                 (self.batch.waves, window),
-                #[cfg(not(feature = "pcm-window"))]
-                self.batch.waves,
                 self.batch.nfs,
                 self.batch.tv_counter,
                 self.keys & (1 << slot) != 0,
@@ -1939,7 +1880,7 @@ impl PcmVoiceBatch<'_> {
     }
 }
 
-#[cfg(all(test, feature = "pcm-window"))]
+#[cfg(test)]
 #[test]
 fn packed_deltas_match_address_walk_at_boundaries() {
     let waves: [u8; 256] = core::array::from_fn(|i| (i * 53 + 0x73) as u8);
@@ -2007,7 +1948,7 @@ fn scale_latch_can_change_without_a_tap_crossing() {
     }
 }
 
-#[cfg(all(test, feature = "pcm-batched"))]
+#[cfg(test)]
 #[test]
 fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
     let waves = [0; 256];
@@ -2046,7 +1987,7 @@ fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
     assert_eq!(em.live.results, [VoiceMix::default(); 28]);
 }
 
-#[cfg(all(test, feature = "pcm-batched"))]
+#[cfg(test)]
 #[test]
 fn pitch_follows_ram2_commit_and_reset() {
     let mut em = Emulator::new(&[], &[], &[]);
@@ -2063,7 +2004,7 @@ fn pitch_follows_ram2_commit_and_reset() {
     assert_eq!(em.live.pitch, [0; 32]);
 }
 
-#[cfg(all(test, feature = "pcm-batched"))]
+#[cfg(test)]
 #[test]
 fn routing_follows_ram2_commit_and_reset() {
     let mut em = Emulator::new(&[], &[], &[]);
@@ -2079,7 +2020,7 @@ fn routing_follows_ram2_commit_and_reset() {
     assert_eq!(em.live.routes[27], [0, 0]);
 }
 
-#[cfg(all(test, feature = "pcm-batched"))]
+#[cfg(test)]
 #[test]
 fn effects_and_voices_can_run_concurrently() {
     extern crate std;

@@ -2,16 +2,15 @@
 #![no_main]
 
 mod clock;
-#[cfg(feature = "h8-async")]
+
 mod h8_io;
-#[cfg(feature = "h8-async")]
+
 mod h8_panel;
-#[cfg(feature = "h8-async")]
+
 mod lcd;
-#[cfg(feature = "h8-boot")]
+
 mod pcm_boot;
 
-#[cfg(feature = "h8-async")]
 use h8_io::Controller;
 
 mod spi_wire;
@@ -44,20 +43,18 @@ fn main() -> ! {
         reset.0,
         reset.had_bor()
     );
-    #[cfg(feature = "h8-async")]
+
     h8_io::start(p);
-    #[cfg(not(feature = "h8-async"))]
-    run(Controller::new(p.PIN_17, p.PIN_21, p.PIN_20, SYS_HZ));
 }
 
-fn run(controller: Controller, #[cfg(feature = "h8-async")] mut port: h8_panel::Port) -> ! {
+fn run(controller: Controller, mut port: h8_panel::Port) -> ! {
     // SAFETY: Only this entrypoint on the H8 core owns the emulator and
     // link. Core 0 in the split build owns only the other queue endpoints.
     let link = unsafe { (&mut *core::ptr::addr_of_mut!(LINK)).write(controller) };
     let em = unsafe { &mut *core::ptr::addr_of_mut!(EMULATOR) };
     em.attach_pcm_link(link);
     rprintln!("H8 core {} at {} Hz", pac::SIO.cpuid().read(), SYS_HZ);
-    #[cfg(feature = "h8-midi")]
+
     {
         em.reset(NVRAM);
         port.run(em, 128_000);
@@ -87,11 +84,10 @@ fn run(controller: Controller, #[cfg(feature = "h8-async")] mut port: h8_panel::
     }
 }
 
-#[cfg(feature = "h8-async")]
 fn active_slots(em: &mut Emulator<'_>) -> u8 {
     // The first checksum request latches the timing and audio report.
     em.remote_pcm_command(Command::ChecksumByte(0));
-    #[cfg(feature = "h8-midi")]
+
     {
         let mut field = |n| {
             u32::from_le_bytes(core::array::from_fn(|i| {

@@ -1,5 +1,7 @@
 # PCM optimization assessment at 400 MHz
 
+The normal build now fixes the tested implementation and cap at 28 tones. Use `cargo run`. Old build switches in the historical trials below are retained only as experiment descriptions. The checkpoint is commit `53d2798`. Diagnostic picoem fixture and profiling controls remain available.
+
 ## Ordered mixer spans
 
 **The hardware completed six 28-tone chords with zero I²S stalls or drops.** The [board log](../out/mix-board-28.log) confirms 28 active slots for each chord and all 252 MIDI bytes received without errors or drops. After the final release ended, the backlog counter reached 5,088 steps with a maximum deficit of one frame. The earlier progress count at the sixth chord boundary was 5,001. H8 timing still lagged, with a cumulative timestamp adjustment of 3,843 ms at 13,999 ms of emulated time.

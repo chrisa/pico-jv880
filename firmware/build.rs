@@ -6,19 +6,9 @@ mod chord;
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let full = env::var_os("CARGO_FEATURE_FULL_ROM").is_some();
-    let plus = env::var_os("CARGO_FEATURE_PICO_PLUS2").is_some();
-    let ram_boot = env::var_os("CARGO_FEATURE_PCM_RAM").is_some();
+    let ram_boot = env::var_os("CARGO_FEATURE_PCM").is_some();
+    let h8 = env::var_os("CARGO_FEATURE_H8").is_some();
     let pcm_programmer = env::var_os("CARGO_FEATURE_PCM_PROGRAMMER").is_some();
-    let pico = env::var_os("CARGO_FEATURE_PICO2").is_some();
-    assert!(
-        plus != pico,
-        "Select exactly one board: pico2 or pico-plus2"
-    );
-    assert!(
-        !full || plus || ram_boot,
-        "Full waveform ROMs require the Pico Plus 2's larger flash"
-    );
     if pcm_programmer {
         // Worker code/data and stack cannot overlap its SWD transfer regions.
         let script = include_str!("link.x")
@@ -60,7 +50,7 @@ fn main() {
         assets += &format!("#[link_section = \".rom_assets\"]\nstatic {name}_DATA: [u8; {size}] = *include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\npub static {name}: &[u8] = &{name}_DATA;\n");
     }
     let mut waves = Vec::new();
-    if full {
+    {
         for file in ["jv880_waverom1.bin", "jv880_waverom2.bin"] {
             let raw = read(file, 0x200000);
             for i in 0..raw.len() {
@@ -80,33 +70,18 @@ fn main() {
                 waves.push(byte);
             }
         }
-    } else {
-        let mut rng = 0x1234_5678u32;
-        for _ in 0..65536 {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            waves.push(rng as u8);
-        }
     }
     fs::write(out.join("waves.bin"), &waves).unwrap();
     assets += &format!("#[link_section = \".rom_assets\"]\nstatic WAVE_DATA: [u8; {}] = *include_bytes!(concat!(env!(\"OUT_DIR\"), \"/waves.bin\"));\npub static WAVES: &[u8] = &WAVE_DATA;\n", waves.len());
-    assets += &format!("pub const FULL_ROM: bool = {full};\n");
-    let hz: u32 = env::var("JV_SYS_HZ")
-        .unwrap_or("150000000".into())
-        .parse()
-        .unwrap();
-    let mv: u32 = env::var("JV_CORE_MV")
-        .unwrap_or("1100".into())
-        .parse()
-        .unwrap();
-    let cycles: u32 = env::var("JV_MCU_CYCLES")
-        .unwrap_or("12".into())
-        .parse()
-        .unwrap();
-    assert!((150_000_000..=500_000_000).contains(&hz));
-    assert!([1100, 1150, 1200, 1250, 1300, 1350, 1400, 1500, 1600].contains(&mv));
-    assert!((1..=64).contains(&cycles));
+    assets += &format!("pub const FULL_ROM: bool = true;\n");
+    let (hz, mv) = if ram_boot {
+        (400_000_000, 1500)
+    } else if h8 {
+        (360_000_000, 1300)
+    } else {
+        (150_000_000, 1100)
+    };
+    let cycles = 12;
     if ram_boot {
         #[cfg(feature = "pcm-picoem")]
         {
@@ -115,12 +90,6 @@ fn main() {
             let pcm = chord::chord(&romdir, &waves);
             fs::write(out.join("chord.rs"), format!("{pcm:?}")).unwrap();
         }
-        println!("cargo:rerun-if-env-changed=JV_PCM_SLOTS");
-        let slots: usize = env::var("JV_PCM_SLOTS")
-            .unwrap_or_else(|_| "12".into())
-            .parse()
-            .unwrap();
-        assert!((1..=28).contains(&slots));
         if let Some(path) = env::var_os("JV_WAVE_OUT") {
             fs::write(path, &waves).unwrap();
         }
@@ -128,7 +97,7 @@ fn main() {
         let flash_hash = waves.iter().fold(0x811c9dc5u32, |hash, &byte| {
             (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
         });
-        fs::write(out.join("pcm_snapshot.rs"), format!("pub const PCM_SLOTS: usize = {slots};\npub const FLASH_HASH: u32 = {flash_hash};\npub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\n")).unwrap();
+        fs::write(out.join("pcm_snapshot.rs"), format!("pub const PCM_SLOTS: usize = 28;\npub const FLASH_HASH: u32 = {flash_hash};\npub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\n")).unwrap();
         #[cfg(feature = "pcm-picoem")]
         println!("cargo:rustc-link-arg-bin=jv880-pcm-ram=--undefined=benchmark");
         let script = include_str!("link.x").replace("} > RAM AT>FLASH", "} > RAM");
@@ -148,7 +117,7 @@ fn main() {
     }
     assets += &format!("pub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\npub const MCU_CYCLES: u32 = {cycles};\n");
     fs::write(out.join("assets.rs"), assets).unwrap();
-    let flash_k = if plus { 16 * 1024 } else { 4 * 1024 };
+    let flash_k = 4 * 1024;
     fs::write(out.join("memory.x"), format!("MEMORY {{ FLASH : ORIGIN = 0x10000000, LENGTH = {flash_k}K\nRAM : ORIGIN = 0x20000000, LENGTH = 512K }}\n_stack_start = ORIGIN(RAM) + LENGTH(RAM);\n")).unwrap();
     fs::write(out.join("link.x"), include_str!("link.x")).unwrap();
     println!("cargo:rustc-link-search={}", out.display());
@@ -156,7 +125,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bin={bin}=-Tlink.x");
         println!("cargo:rustc-link-arg-bin={bin}=--nmagic");
     }
-    for var in ["JV_ROM_DIR", "JV_SYS_HZ", "JV_CORE_MV", "JV_MCU_CYCLES"] {
+    for var in ["JV_ROM_DIR"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     println!("cargo:rerun-if-changed=link.x");

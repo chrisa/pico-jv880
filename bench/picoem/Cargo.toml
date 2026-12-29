@@ -7,5 +7,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
-jv880-core = { path = "../../core", features = ["pcm-window","pcm-output"] }
+jv880-core = { path = "../../core" }
 rp2350-emu = { path = "../../out/picoem-src/crates/rp2350-emu" }

@@ -25,7 +25,7 @@ target=thumbv8m.main-none-eabihf
 elf=target/$target/release/jv880-pcm-ram
 features=pcm-picoem
 if [[ -n "${JV_PCM_TRACE:-}" ]]; then features+=,pcm-profile; fi
-JV_SYS_HZ=400000000 JV_CORE_MV=1500 JV_WAVE_OUT="$PWD/out/picoem-waves.bin" \
+JV_WAVE_OUT="$PWD/out/picoem-waves.bin" \
 cargo build --release -p jv880-firmware --target "$target" --no-default-features --features "$features" --bin jv880-pcm-ram
 arm-none-eabi-objcopy -O binary "$elf" out/picoem.bin
 arm-none-eabi-nm "$elf" >out/picoem.sym

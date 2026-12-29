@@ -155,7 +155,7 @@ pub(crate) fn expand_pair(coeff: u16) -> i32 {
 /// Sample is already a signed 20-bit value. Keep the mixer's rounding bit.
 #[inline(always)]
 pub(crate) fn stereo_mul_shift5(sample: i32, packed: i32) -> (i32, i32) {
-    #[cfg(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none"))]
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
         let scaled = sample << 11;
         let left_product: i32;
@@ -176,7 +176,7 @@ pub(crate) fn stereo_mul_shift5(sample: i32, packed: i32) -> (i32, i32) {
         }
         (left_product, right_product)
     }
-    #[cfg(not(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none")))]
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
         let left = packed >> 16;
         let right = packed as i16 as i32;
@@ -204,7 +204,7 @@ pub(crate) fn interpolate_products(phase: usize, deltas: [i32; 3]) -> [i32; 3] {
     let [x, y, z] = deltas;
     // (weight << 6) * delta >> 8 = weight * delta >> 2.
     // SMULW takes bits 47:16. Shifting a signed byte by 14 is exact.
-    #[cfg(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none"))]
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
         let (p, q, r): (i32, i32, i32);
         // SAFETY: M33 DSP register-only multiplies. Outputs cannot alias
@@ -222,7 +222,7 @@ pub(crate) fn interpolate_products(phase: usize, deltas: [i32; 3]) -> [i32; 3] {
         }
         [p, q, r]
     }
-    #[cfg(not(all(feature = "pcm-m33-dsp", target_arch = "arm", target_os = "none")))]
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
         [
             (x * (ab & 0xffff)) >> 2,

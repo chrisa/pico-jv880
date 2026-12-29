@@ -8,34 +8,18 @@ publish = false
 jv880-core = { path = "../core" }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
-embassy-rp = { version = "0.10", features = ["critical-section-impl", "unstable-pac", "time-driver"] }
+embassy-rp = { version = "0.10", features = ["critical-section-impl", "unstable-pac", "time-driver", "rp235xa"] }
 rtt-target = "0.6"
-heapless = { version = "0.9", optional = true }
+heapless = "0.9"
 
 [features]
+default = ["h8"]
+h8 = []
+pcm = ["cortex-m-rt/set-msplim"]
+pcm-picoem = ["pcm"]
 pcm-profile = ["jv880-core/pcm-profile"]
-default = ["h8-boot", "h8-midi"]
-pico-plus2 = ["embassy-rp/rp235xb"]
-pico2 = ["embassy-rp/rp235xa"]
-full-rom = []
-link-test = []
-link-pcm = ["link-test"]
-link-dma = ["link-test"]
-pcm-spi = ["pcm-ram"]
-h8-replay = ["pico2", "jv880-core/pcm-link"]
-h8-live = ["pico2", "jv880-core/pcm-link"]
-pcm-live = ["pcm-ram", "jv880-core/pcm-link"]
-h8-async = ["h8-live", "dep:heapless"]
-h8-midi = ["h8-async"]
-flash-programmer = ["pico2"]
-pcm-programmer = ["pico2"]
-h8-boot = ["h8-async"]
-pcm-async = ["pcm-live", "jv880-core/pcm-output"]
-pcm-picoem = ["pcm-async", "pcm-window", "pcm-m33-dsp"]
-pcm-ram = ["pico2", "full-rom", "pcm-dual", "cortex-m-rt/set-msplim"]
-pcm-dual = ["jv880-core/pcm-batched"]
-pcm-window = ["jv880-core/pcm-window"]
-pcm-m33-dsp = ["jv880-core/pcm-m33-dsp"]
+flash-programmer = []
+pcm-programmer = []
 
 [build-dependencies]
 jv880-core = { path = "../core" }
@@ -44,7 +28,7 @@ jv880-core = { path = "../core" }
 
 name = "jv880-pcm-ram"
 path = "src/pcm_ram.rs"
-required-features = ["pcm-ram"]
+required-features = ["pcm"]
 test = false
 bench = false
 
@@ -52,7 +36,7 @@ bench = false
 
 name = "jv880-h8-live"
 path = "src/h8_live.rs"
-required-features = ["h8-live"]
+required-features = ["h8"]
 test = false
 bench = false
 

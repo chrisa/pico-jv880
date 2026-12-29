@@ -2,9 +2,9 @@
 #![no_main]
 
 mod clock;
-#[cfg(feature = "pcm-async")]
+
 mod i2s;
-#[cfg(feature = "pcm-async")]
+
 mod pcm_async;
 mod pcm_dual;
 mod spi_wire;
@@ -64,7 +64,6 @@ fn main() -> ! {
     let em = unsafe { &mut *core::ptr::addr_of_mut!(EMULATOR) };
     em.waves = waves;
 
-    #[cfg(feature = "pcm-async")]
     pcm_async::server(
         em,
         i2s::Audio::new(

@@ -45,7 +45,7 @@ pub fn start(p: embassy_rp::Peripherals) -> ! {
             (&mut *addr_of_mut!(LCD)).split(),
         )
     };
-    #[cfg(feature = "h8-boot")]
+
     crate::pcm_boot::load(p.PIN_10, p.PIN_11);
     let display = Display::new(
         Output::new(p.PIN_4, Level::Low),
@@ -78,22 +78,6 @@ pub fn start(p: embassy_rp::Peripherals) -> ! {
         errors: 0,
         dropped: 0,
     };
-    if !cfg!(feature = "h8-midi") {
-        // Check UART0, its divisor and the inter-core MIDI queue without
-        // injecting synthetic bytes into the physical input.
-        let start = now();
-        for byte in [0x90, 48, 100] {
-            pac::UART0.uartdr().write(|w| w.set_data(byte));
-        }
-        while panel.bytes < 3 {
-            panel.poll_midi();
-            assert!(now().wrapping_sub(start) < 5_000, "UART loopback timed out");
-        }
-        rprintln!(
-            "UART0 internal loopback 3 bytes in {} us",
-            now().wrapping_sub(start)
-        );
-    }
     let ready = Input::new(p.PIN_21, Pull::Down);
     let irq = Input::new(p.PIN_20, Pull::Down);
     // SPI0 at up to 10 MHz. Mode 0 uses hardware FSS, pulsed between 16-bit words.
@@ -107,11 +91,11 @@ pub fn start(p: embassy_rp::Peripherals) -> ! {
         w.set_txdmae(true);
     });
     rprintln!("Core 0 ready, waiting for PCM");
-    #[cfg(feature = "h8-boot")]
+
     let boot = now();
     while ready.is_low() {
         panel.poll_midi();
-        #[cfg(feature = "h8-boot")]
+
         assert!(
             now().wrapping_sub(boot) < 5_000_000,
             "PCM failed to assert READY after SRAM boot"
@@ -205,14 +189,14 @@ fn service(
     let mut bursts = 0u32;
     let mut sent = 0u32;
     let mut wire_us = 0u32;
-    #[cfg(feature = "h8-midi")]
+
     let mut next_report = now().wrapping_add(5_000_000);
     loop {
         let Some((command, cycle)) = requests.dequeue() else {
             panel.poll();
             continue;
         };
-        #[cfg(feature = "h8-midi")]
+
         if (now().wrapping_sub(next_report) as i32) >= 0 {
             rprintln!("Live H8 uptime_ms={} wire_cycle={} SPI writes={} bursts={} midi={} errors={} dropped={} lcd_updates={}",
                 now() / 1000, cycle, sent, bursts, panel.bytes, panel.errors, panel.dropped, panel.display.updates);
@@ -334,7 +318,7 @@ impl PcmLink for Controller {
                 // (107 s at 20 MHz), where signed comparisons invert.
                 // Move only future timestamps forward, leaving 10 ms of
                 // catch-up. Preserve every CPU instruction and bus access.
-                #[cfg(feature = "h8-midi")]
+
                 {
                     let lag = start.wrapping_sub(target) as i32;
                     if lag > 50_000 {
@@ -378,7 +362,7 @@ impl PcmLink for Controller {
                         self.offset_us = 0;
                         self.latch = 0;
                     }
-                    #[cfg(feature = "h8-midi")]
+
                     Command::ChecksumByte(0) => {
                         // The snapshot also returns PCM time in the two reply
                         // words normally used by register reads. Track drift

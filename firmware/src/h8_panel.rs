@@ -79,11 +79,11 @@ impl Panel {
             w.set_pde(false);
         });
         pac::IO_BANK0.gpio(1).ctrl().write(|w| w.set_funcsel(2));
-        // Benchmark mode uses the PL011's internal loopback. GP0 is never driven.
+        // GP0 is never driven. Only physical MIDI input is enabled.
         uart.uartcr().write(|w| {
             w.set_rxe(true);
-            w.set_txe(!cfg!(feature = "h8-midi"));
-            w.set_lbe(!cfg!(feature = "h8-midi"));
+            w.set_txe(false);
+            w.set_lbe(false);
             w.set_uarten(true);
         });
     }

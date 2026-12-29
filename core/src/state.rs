@@ -160,7 +160,6 @@ impl LcdState {
 // arrays first, requiring synthesized addresses on every instruction.
 #[repr(C)]
 pub struct Emulator<'a> {
-    #[cfg(feature = "pcm-link")]
     pub(crate) pcm_link: Option<&'a mut dyn crate::pcm_link::PcmLink>,
     #[cfg(feature = "trace")]
     pub(crate) trace_fetches: u8,
@@ -172,7 +171,6 @@ pub struct Emulator<'a> {
     pub waves: &'a [u8],
     pub frames: u64,
     /// Most recent chip step, two packed signed 16-bit stereo frames.
-    #[cfg(feature = "pcm-output")]
     pub output: [u32; 2],
     pub checksum: u32,
     pub traps: u32,
@@ -226,7 +224,7 @@ pub struct Emulator<'a> {
     pub timer0_ociea: bool,
     pub timer1_ociea: bool,
     pub timer2_ociea: bool,
-    #[cfg(feature = "pcm-batched")]
+
     pub(crate) live: crate::pcm::LiveVoices,
     pub pcm: PcmState,
     pub lcd: LcdState,
@@ -239,14 +237,13 @@ pub struct Emulator<'a> {
 impl<'a> Emulator<'a> {
     pub const fn new(rom1: &'a [u8], rom2: &'a [u8], waves: &'a [u8]) -> Self {
         Self {
-            #[cfg(feature = "pcm-link")]
             pcm_link: None,
             #[cfg(feature = "trace")]
             trace_fetches: 0,
             #[cfg(feature = "trace")]
             trace_io: false,
             mcu: CpuState::ZERO,
-            #[cfg(feature = "pcm-batched")]
+
             live: crate::pcm::LiveVoices::EMPTY,
             pcm: PcmState::ZERO,
             lcd: LcdState::ZERO,
@@ -254,7 +251,7 @@ impl<'a> Emulator<'a> {
             rom2,
             waves,
             frames: 0,
-            #[cfg(feature = "pcm-output")]
+
             output: [0; 2],
             checksum: 0,
             traps: 0,

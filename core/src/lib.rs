@@ -20,13 +20,13 @@ mod lcd;
 mod mcu;
 mod opcodes;
 mod pcm;
-#[cfg(feature = "pcm-link")]
+
 pub mod pcm_link;
 mod scheduler;
-#[cfg(feature = "pcm-batched")]
+
 pub use pcm::PcmVoiceBatch;
 mod pcm_helpers;
-#[cfg(feature = "pcm-window")]
+
 mod wave_window;
 
 pub mod state;
@@ -78,7 +78,7 @@ impl Emulator<'_> {
         let right = (sample[1] >> 16).clamp(-32768, 32767) as i16;
         self.checksum = self.checksum.rotate_left(5) ^ left as u16 as u32;
         self.checksum = self.checksum.rotate_left(5) ^ right as u16 as u32;
-        #[cfg(feature = "pcm-output")]
+
         {
             self.output[self.frames as usize & 1] =
                 (u32::from(left as u16) << 16) | u32::from(right as u16);
@@ -126,7 +126,6 @@ impl Emulator<'_> {
         while self.frames < end {
             self.run_to_event(cycles_per_instruction);
             if self.pcm.cycles < self.mcu.cycles {
-                #[cfg(feature = "pcm-link")]
                 if self.remote_pcm_step() {
                     continue;
                 }

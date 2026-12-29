@@ -1236,7 +1236,7 @@ impl Emulator<'_> {
 
         self.MCU_Reset();
         self.PCM_Reset();
-        #[cfg(feature = "pcm-link")]
+
         self.remote_pcm_command(crate::pcm_link::Command::Reset);
         self.TIMER_Reset();
     }

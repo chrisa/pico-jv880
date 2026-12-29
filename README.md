@@ -10,6 +10,8 @@ Measured on the connected Pico debug probe at 4 MHz SWD: 77.5 seconds for stream
 
 During provisioning, H8's LCD shows the current stage, verified block count, percentage and a progress bar. The bar advances only after PCM flash readback passes. H8's spare core updates the display independently of SWD transfers; failures leave an error code, flash offset and stage on screen. On success it shows `PCM verified 100% 64/64` until normal firmware takes over.
 
+Normal playback always uses 28 tones, per-voice SRAM waveform windows, M33 DSP arithmetic, dedicated PCM stacks and the fixed 13/15 voice split. The H8 uses its second core for emulation while core 0 handles SPI, MIDI and LCD. Experimental implementation switches have been removed.
+
 Local ROMs are in roms/ and excluded from Git. JV_ROM_DIR overrides this directory. H8 defaults to 360 MHz / 1.30 V and PCM to 400 MHz / 1.50 V.
 
 | H8 GPIO | Connection |

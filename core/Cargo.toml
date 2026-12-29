@@ -7,14 +7,3 @@ publish = false
 [features]
 pcm-profile = []
 trace = []
-pcm-link = []
-pcm-batched = []
-pcm-output = []
-pcm-window = ["pcm-batched"]
-pcm-m33-dsp = []
-pcm-simd = ["dep:fearless_simd", "dep:fearless_simd_macros"]
-
-[dependencies]
-fearless_simd = { version = "1.4", optional = true }
-fearless_simd_macros = { version = "0.1", optional = true }
-

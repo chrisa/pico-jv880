@@ -1,8 +1,8 @@
 # PCM Pico workload
 
-The [28-tone mixer trial](docs/pcm-assessment.md#ordered-mixer-spans) completed six chords including releases without I²S stalls or drops. H8 timing still lagged. The board has the 28-slot windowed build installed. The earlier board trials below predate these changes.
+The [28-tone mixer trial](docs/pcm-assessment.md#ordered-mixer-spans) completed six chords including releases without I²S stalls or drops. H8 timing still lagged. The board has the 28-slot windowed build installed. The earlier board trials below predate these changes. Experimental build switches have since been removed.
 
-This maps the live `pcm-async` build selected by [xtask](xtask/src/main.rs). Counts are from source, with all selected tones busy. The default live cap is 12. Set JV_PCM_SLOTS at build time to test 1–28 slots.
+This maps the live `pcm-async` build selected by [xtask](xtask/src/main.rs). Counts are from source, with all selected tones busy. The live cap is fixed at 28. The normal build always uses waveform windows and M33 DSP. Commands and switches in the historical experiments below describe earlier revisions.
 
 ## One 31.25 µs step
 
