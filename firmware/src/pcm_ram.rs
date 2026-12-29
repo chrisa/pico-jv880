@@ -87,3 +87,38 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         cortex_m::asm::wfe();
     }
 }
+
+#[cfg(feature = "pcm-picoem")]
+#[path = "../../bench/picoem/restore.rs"]
+mod restore;
+
+// Enter directly from the simulator. Retain the normal worker via main.
+#[cfg(feature = "pcm-picoem")]
+#[no_mangle]
+pub extern "C" fn benchmark(slots: usize) -> ! {
+    use jv880_core::state::PcmState;
+    let em = unsafe { &mut *core::ptr::addr_of_mut!(EMULATOR) };
+    em.waves = unsafe { core::slice::from_raw_parts(WAVE_BASE, WAVE_BYTES) };
+    em.pcm = include!(concat!(env!("OUT_DIR"), "/chord.rs"));
+    restore::live_registers(em);
+    loop {
+        em.pcm_update_live(em.pcm.cycles + 1, slots, pcm_dual::render);
+        #[cfg(feature = "pcm-profile")]
+        jv880_core::pcm_trace_stage(0, 6);
+        unsafe {
+            core::ptr::write_volatile(
+                core::ptr::addr_of_mut!(REPORT),
+                [
+                    em.output[0],
+                    em.output[1],
+                    em.live_voice_mask(),
+                    em.frames as u32,
+                ],
+            );
+        }
+    }
+}
+
+#[cfg(feature = "pcm-picoem")]
+#[no_mangle]
+static mut REPORT: [u32; 4] = [0; 4];

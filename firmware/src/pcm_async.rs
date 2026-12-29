@@ -114,10 +114,12 @@ pub fn server(
     let mut request = [0u16; PACKET_WORDS];
     let request = request.as_mut_ptr();
     let mut state = SpiState::Command;
-    let mut queue = [Event {
+    static mut QUEUE: [Event; QUEUE_LEN] = [Event {
         cycle: 0,
         command: Command::Reset,
     }; QUEUE_LEN];
+    // SAFETY: only the non-returning PCM server on core 0 uses this queue.
+    let queue = unsafe { &mut *core::ptr::addr_of_mut!(QUEUE) };
     let mut head = 0;
     let mut queued = 0;
     let mut slots = crate::PCM_SLOTS;

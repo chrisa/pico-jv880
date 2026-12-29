@@ -41,7 +41,8 @@ pub fn load(clk: Peri<'static, PIN_10>, io: Peri<'static, PIN_11>) {
     swd.data.set_pull(Pull::Up);
     let sp = word(&IMAGE[..4]);
     let reset = word(&IMAGE[4..8]);
-    assert_eq!(sp, SRAM + 512 * 1024);
+    // PCM core 0 starts at the top of SRAM8, above the upload region.
+    assert_eq!(sp, SRAM + 516 * 1024);
     assert!(reset & 1 == 1 && (SRAM..SRAM + IMAGE.len() as u32).contains(&reset));
     delay_us(100_000);
     let start = now();

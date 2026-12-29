@@ -59,115 +59,89 @@ pub(crate) fn addclip20(a: u32, b: u32, carry: u32) -> u32 {
 pub(crate) fn multi(value: i32, factor: i8) -> i32 {
     sx20(value) * i32::from(factor)
 }
-#[inline]
-pub(crate) fn calc_tv(
-    mut tv_counter: u32,
-    mut e: i32,
-    mut adjust: i32,
-    mut levelcur: u16,
-    mut active: i32,
-) -> TvResult {
-    let mut volmul: i32 = 0i32;
-    levelcur = (((levelcur as i32) & 32767i32) as u16);
-    let mut speed: u8 = ((adjust & 255i32) as u8);
-    let mut speed_and_0x20: u8 = (((speed as i32) & 32i32) as u8);
-    let mut speed_and_0x40: u8 = (((speed as i32) & 64i32) as u8);
-    let mut speed_and_0x80: u8 = (((speed as i32) & 128i32) as u8);
-    let mut target: u16 = ((((adjust).wrapping_shr(8i32 as u32)) & 255i32) as u16);
-    let mut w1: u8 = (!(((speed as i32) & 240i32) != 0) as u8);
-    let mut w2: u8 = (((w1 != 0) || (((speed as i32) & 16i32) != 0)) as u8);
-    let mut w3: u8 = ((!(speed_and_0x80 != 0)
-        || (!(speed_and_0x40 != 0) && (!(w2 != 0) || !(speed_and_0x20 != 0))))
-        as u8);
-    let mut kind: u8 = (((w2 as i32) | ((w3 as i32).wrapping_shl(3i32 as u32))) as u8);
-    if (speed_and_0x20 != 0) {
-        kind = (((kind as i32) | 2i32) as u8);
-    }
-    if (!(speed_and_0x80 != 0) || !(speed_and_0x40 != 0)) {
-        kind = (((kind as i32) | 4i32) as u8);
-    }
-    let mut write: u8 = (!(active != 0) as u8);
-    let mut addlow: u8 = (0i32 as u8);
-    if (((kind as i32) & 4i32) != 0) {
-        addlow = flip_nibble_lut[(tv_counter & (15i32 as u32)) as usize];
-        write = (((write as i32) | 1i32) as u8);
-    } else {
-        let mut t: u8 = (((kind as i32) & 3i32) as u8);
-        addlow = flip_nibble_lut[(((tv_counter)
-            .wrapping_shr((((2i32).wrapping_mul((t as i32))).wrapping_add(2i32)) as u32))
-            & (15i32 as u32)) as usize];
-        write =
-            (((write as i32) | (!((tv_counter & (tvc_lut[t as usize] as u32)) != 0) as i32)) as u8);
-    }
-    if (((kind as i32) & 8i32) == 0i32) {
-        let mut shift: i32 = ((speed as i32) & 15i32);
-        shift = (((10i32).wrapping_sub(shift)) & 15i32);
-        let mut sum1: i32 = ((target as i32).wrapping_shl(11i32 as u32));
-        if ((e != 2i32) || (active != 0)) {
-            sum1 = (sum1).wrapping_sub(((levelcur as i32).wrapping_shl(4i32 as u32)));
-        }
-        let mut preshift: i32 = sum1;
-        let mut shifted: i32 = (preshift).wrapping_shr(shift as u32);
-        shifted = (shifted).wrapping_sub(sum1);
-        let mut sum2: i32 = (((target as i32).wrapping_shl(11i32 as u32))
-            .wrapping_add((addlow as i32)))
-        .wrapping_add(shifted);
-        if (write != 0) {
-            levelcur = ((((sum2).wrapping_shr(4i32 as u32)) & 32767i32) as u16);
-        }
-        if (e < 2i32) {
-            volmul = (((sum2).wrapping_shr(4i32 as u32)) & 32766i32);
-        }
-    } else {
-        let mut shift: i32 = (((speed as i32).wrapping_shr(4i32 as u32)) & 14i32);
-        shift = (shift | (w2 as i32));
-        shift = (((10i32).wrapping_sub(shift)) & 15i32);
-        let mut sum1: i32 = (target as i32).wrapping_shl(11i32 as u32);
-        if ((e != 2i32) || (active != 0)) {
-            sum1 = (sum1).wrapping_sub(((levelcur as i32).wrapping_shl(4i32 as u32)));
-        }
-        let mut neg: i32 = (((sum1 & 524288i32) != 0i32) as i32);
-        let mut preshift: i32 = ((speed as i32) & 15i32).wrapping_shl(9i32 as u32);
-        if !(w1 != 0) {
-            preshift = (preshift | 8192i32);
-        }
-        if (neg != 0) {
-            preshift = (preshift ^ !63i32);
-        }
-        let mut shifted: i32 = (preshift).wrapping_shr(shift as u32);
-        let mut sum2: i32 = shifted;
-        if ((e != 2i32) || (active != 0)) {
-            sum2 = (sum2)
-                .wrapping_add((((levelcur as i32).wrapping_shl(4i32 as u32)) | (addlow as i32)));
-        }
-        let mut sum2_l: i32 = ((sum2).wrapping_shr(4i32 as u32));
-        let mut sum3: i32 = ((target as i32).wrapping_shl(11i32 as u32))
-            .wrapping_sub(((sum2_l).wrapping_shl(4i32 as u32)));
-        let mut neg2: i32 = (((sum3 & 524288i32) != 0i32) as i32);
-        let mut xnor: i32 = (!((neg2 ^ neg) != 0) as i32);
-        if (write != 0) {
-            if (xnor != 0) {
-                levelcur = ((sum2_l & 32767i32) as u16);
-            } else {
-                levelcur = ((target as i32).wrapping_shl(7i32 as u32) as u16);
-            }
-        }
-        if (e == 0i32) {
-            volmul = (sum2_l & 32766i32);
+
+// Decode the eight-bit speed once. Each word packs the counter shift
+// (0..3), arithmetic shift (4..7), ramp flag (8), unsigned ramp increment
+// (9..13, already scaled), and counter mask for level writes (16..22).
+const TV_RAMP: u32 = 1 << 8;
+static TV_PLAN: [u32; 256] = {
+    let mut plans = [0; 256];
+    let mut i = 0;
+    while i < plans.len() {
+        let speed = i as u32;
+        let group = speed >> 4;
+        let fine = speed & 15;
+        // Groups 0..A use a fixed increment. Group 0 omits the implicit
+        // leading bit and shares group 1's shift. B..F scale the distance.
+        let ramp = group <= 0xa;
+        let rate = if !ramp {
+            fine
+        } else if group == 0 {
+            1
         } else {
-            if (e == 1i32) {
-                if (xnor != 0) {
-                    volmul = (sum2_l & 32766i32);
-                } else {
-                    volmul = (target as i32).wrapping_shl(7i32 as u32);
-                }
-            }
+            group
+        };
+        let shift = 10u32.wrapping_sub(rate) & 15;
+        let increment = (fine << 9) | if group == 0 { 0 } else { 0x2000 };
+        let mut plan = shift << 4;
+        if ramp {
+            plan |= TV_RAMP | increment;
         }
+        if group >= 0xc {
+            let t = group - 0xc;
+            plan |= (2 * t + 2) | ((tvc_lut[t as usize] as u32) << 16);
+        }
+        plans[i] = plan;
+        i += 1;
     }
-    return TvResult {
-        level: levelcur,
-        volume: volmul,
+    plans
+};
+
+#[inline(always)]
+pub(crate) fn calc_tv(
+    tv_counter: u32,
+    e: i32,
+    adjust: i32,
+    levelcur: u16,
+    active: i32,
+) -> TvResult {
+    let plan = TV_PLAN[adjust as u8 as usize];
+    let target = (adjust >> 8 & 255) << 7;
+    let level = i32::from(levelcur & 0x7fff);
+    let from_zero = e == 2 && active == 0;
+    let base = if from_zero { 0 } else { level };
+    let diff = (target - base) << 4;
+    let shift = (plan >> 4) & 15;
+    let low = flip_nibble_lut[((tv_counter >> (plan & 15)) & 15) as usize] as i32;
+    let write = active == 0 || tv_counter & (plan >> 16) == 0;
+
+    let (next, latched) = if plan & TV_RAMP == 0 {
+        let next = base + (((diff >> shift) + low) >> 4);
+        (next, next)
+    } else {
+        let magnitude = (plan & 0x3e00) as i32;
+        // The chip complements bits 6 and up on a descending ramp.
+        let step = if diff < 0 { magnitude ^ !63 } else { magnitude };
+        let start = if from_zero { 0 } else { (level << 4) | low };
+        let next = (start + (step >> shift)) >> 4;
+        // Detect a target crossing using the chip's 20-bit sign bit.
+        let crossed = (diff ^ ((target - next) << 4)) & 0x80000 != 0;
+        (next, if crossed { target } else { next })
     };
+    // Volume 0 uses the unclamped result, volume 1 follows the clamp.
+    // Both update even on steps that leave the stored level unchanged.
+    TvResult {
+        level: if write {
+            (latched & 0x7fff) as u16
+        } else {
+            level as u16
+        },
+        volume: match e {
+            0 => next & 0x7ffe,
+            1 => latched & 0x7ffe,
+            _ => 0,
+        },
+    }
 }
 
 /// Sign-extend both coefficient bytes into independent halfwords.
@@ -288,6 +262,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn envelope_crossing_clamps_only_the_second_gain() {
+        // Speed A0 advances 512 levels up or 516 down. Both ramps
+        // cross the target (8192) from one level away.
+        for (level, gain) in [(8191, 8702), (8193, 7676)] {
+            let first = calc_tv(0, 0, 0x40a0, level, 1);
+            let second = calc_tv(0, 1, 0x40a0, level, 1);
+            assert_eq!((first.level, first.volume), (8192, gain));
+            assert_eq!((second.level, second.volume), (8192, 8192));
+        }
+        let filter = calc_tv(0, 2, 0x40a0, 8191, 0);
+        assert_eq!((filter.level, filter.volume), (512, 0));
+    }
+
+    #[test]
+    fn envelope_counter_controls_write_and_rounding_independently() {
+        // Group F writes every 128 ticks, but selects the rounding
+        // nibble at bit 8. Gain changes even when the write is gated.
+        for (counter, level) in [(1, 1), (128, 64), (256, 65)] {
+            let tv = calc_tv(counter, 0, 0x01f9, 0x8001, 1);
+            assert_eq!((tv.level, tv.volume), (level, 64));
+        }
+        assert_eq!(calc_tv(1, 0, 0x01f9, 1, 0).level, 64);
+    }
+
+    #[test]
     fn phase_products_match_original_scaling() {
         for phase in 0..128 {
             for delta in -128..=127 {
@@ -319,4 +318,40 @@ mod tests {
         let clipped = add_delta(524287, 1, 0);
         assert_eq!(add_delta(clipped, -1, 0), 524286);
     }
+}
+
+#[inline]
+pub(crate) fn eram_unpack(eram: &mut [u16; 16384], mut addr: i32, mut kind: i32) -> i32 {
+    addr = (addr & 16383i32);
+    let mut data: i32 = (eram[addr as usize] as i32);
+    let mut val: i32 = (data & 16383i32);
+    let mut sh: i32 = (((data).wrapping_shr(14i32 as u32)) & 3i32);
+    val = (val).wrapping_shl(18i32 as u32);
+    return (val)
+        .wrapping_shr((((18i32).wrapping_sub((sh).wrapping_mul(2i32))).wrapping_add(kind)) as u32);
+}
+#[inline]
+pub(crate) fn eram_pack(eram: &mut [u16; 16384], mut addr: i32, mut val: i32) {
+    addr = (addr & 16383i32);
+    let mut sh: i32 = 0i32;
+    let mut top: i32 = (((val).wrapping_shr(13i32 as u32)) & 127i32);
+    if ((top & 64i32) != 0) {
+        top = (top ^ 127i32);
+    }
+    if (top >= 16i32) {
+        sh = 3i32;
+    } else {
+        if (top >= 4i32) {
+            sh = 2i32;
+        } else {
+            if (top >= 1i32) {
+                sh = 1i32;
+            } else {
+                sh = 0i32;
+            }
+        }
+    }
+    let mut data: i32 = (((val).wrapping_shr(((sh).wrapping_mul(2i32)) as u32)) & 16383i32);
+    data = (data | (sh).wrapping_shl(14i32 as u32));
+    eram[addr as usize] = (data as u16);
 }

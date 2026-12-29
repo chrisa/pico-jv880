@@ -13,6 +13,7 @@ rtt-target = "0.6"
 heapless = { version = "0.9", optional = true }
 
 [features]
+pcm-profile = ["jv880-core/pcm-profile"]
 default = ["h8-boot", "h8-midi"]
 pico-plus2 = ["embassy-rp/rp235xb"]
 pico2 = ["embassy-rp/rp235xa"]
@@ -30,7 +31,8 @@ flash-programmer = ["pico2"]
 pcm-programmer = ["pico2"]
 h8-boot = ["h8-async"]
 pcm-async = ["pcm-live", "jv880-core/pcm-output"]
-pcm-ram = ["pico2", "full-rom", "pcm-dual"]
+pcm-picoem = ["pcm-async", "pcm-window", "pcm-m33-dsp"]
+pcm-ram = ["pico2", "full-rom", "pcm-dual", "cortex-m-rt/set-msplim"]
 pcm-dual = ["jv880-core/pcm-batched"]
 pcm-window = ["jv880-core/pcm-window"]
 pcm-m33-dsp = ["jv880-core/pcm-m33-dsp"]

@@ -1,5 +1,9 @@
 use std::{env, fs, path::PathBuf};
 
+#[cfg(feature = "pcm-picoem")]
+#[path = "../bench/picoem/chord.rs"]
+mod chord;
+
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let full = env::var_os("CARGO_FEATURE_FULL_ROM").is_some();
@@ -104,6 +108,13 @@ fn main() {
     assert!([1100, 1150, 1200, 1250, 1300, 1350, 1400, 1500, 1600].contains(&mv));
     assert!((1..=64).contains(&cycles));
     if ram_boot {
+        #[cfg(feature = "pcm-picoem")]
+        {
+            println!("cargo:rerun-if-env-changed=JV_PCM_CHORD_NOTES");
+            println!("cargo:rerun-if-env-changed=JV_PCM_RELEASE_MS");
+            let pcm = chord::chord(&romdir, &waves);
+            fs::write(out.join("chord.rs"), format!("{pcm:?}")).unwrap();
+        }
         println!("cargo:rerun-if-env-changed=JV_PCM_SLOTS");
         let slots: usize = env::var("JV_PCM_SLOTS")
             .unwrap_or_else(|_| "12".into())
@@ -118,13 +129,20 @@ fn main() {
             (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
         });
         fs::write(out.join("pcm_snapshot.rs"), format!("pub const PCM_SLOTS: usize = {slots};\npub const FLASH_HASH: u32 = {flash_hash};\npub const SYS_HZ: u32 = {hz};\npub const CORE_MV: u32 = {mv};\n")).unwrap();
+        #[cfg(feature = "pcm-picoem")]
+        println!("cargo:rustc-link-arg-bin=jv880-pcm-ram=--undefined=benchmark");
         let script = include_str!("link.x").replace("} > RAM AT>FLASH", "} > RAM");
         fs::write(
             out.join("pcm-ram.x"),
             script.replace("INCLUDE memory.x", "INCLUDE pcm-ram-memory.x"),
         )
         .unwrap();
-        fs::write(out.join("pcm-ram-memory.x"), "MEMORY { FLASH : ORIGIN = 0x20000000, LENGTH = 16K\nRAM : ORIGIN = 0x20004000, LENGTH = 496K }\n_stack_start = ORIGIN(RAM) + LENGTH(RAM);\n").unwrap();
+        fs::write(
+            out.join("pcm-ram-memory.x"),
+            include_str!("pcm-ram-memory.x"),
+        )
+        .unwrap();
+        println!("cargo:rerun-if-changed=pcm-ram-memory.x");
         println!("cargo:rustc-link-arg-bin=jv880-pcm-ram=-Tpcm-ram.x");
         println!("cargo:rustc-link-arg-bin=jv880-pcm-ram=--nmagic");
     }

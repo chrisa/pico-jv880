@@ -59,15 +59,24 @@ impl WaveWindow {
         block.line(waves, offset)[offset & (LINE - 1)]
     }
 
-    /// One tag check and one (possibly unaligned) word load from SRAM.
+    /// Four forward deltas. Leave 20-bit bank wrap to the address walker.
     #[inline(always)]
     pub fn deltas(&mut self, waves: &[u8], address: u32) -> Option<u32> {
         let start = address as usize & (LINE - 1);
-        if start > LINE - 4 || address >= 1 << 22 || waves.len() < LINE {
+        if address >= 1 << 22 || address & 0xfffff > 0xffffc || waves.len() < LINE {
             return None;
         }
         let offset = address as usize & (waves.len() - 1);
         let line = self.samples[(offset / LINE) & 1].line(waves, offset);
+        if start > LINE - 4 {
+            // Adjacent ROM lines aren't contiguous in the tagged ring.
+            let lo = u32::from_le_bytes(line[LINE - 4..].try_into().unwrap());
+            let next = (offset + LINE) & (waves.len() - 1);
+            let line = self.samples[(next / LINE) & 1].line(waves, next);
+            let hi = u32::from_le_bytes(line[..4].try_into().unwrap());
+            let shift = (start - (LINE - 4)) * 8;
+            return Some((lo >> shift) | (hi << (32 - shift)));
+        }
         Some(u32::from_le_bytes(
             line[start..start + 4].try_into().unwrap(),
         ))

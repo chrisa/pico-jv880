@@ -39,6 +39,9 @@ use crate::{constants::*, state::*};
 pub(crate) struct LiveVoices {
     #[cfg(feature = "pcm-window")]
     windows: [crate::wave_window::WaveWindow; 28],
+    results: [VoiceMix; 28],
+    rendered: u32,
+    pitch: [u16; 32],
     routes: [[i32; 2]; 28],
     started: [u32; 28],
     stolen: u32,
@@ -50,11 +53,27 @@ impl LiveVoices {
     pub const EMPTY: Self = Self {
         #[cfg(feature = "pcm-window")]
         windows: [crate::wave_window::WaveWindow::EMPTY; 28],
+        results: [(0, 0, 0, 0, false); 28],
+        rendered: 0,
+        pitch: [0; 32],
         routes: [[0; 2]; 28],
         started: [0; 28],
         stolen: 0,
         selected: 0,
     };
+
+    #[inline]
+    fn prepare_results(&mut self, mask: u32) {
+        // Workers overwrite every selected row before the ordered mix.
+        // Only rows leaving the last *rendered* mask can have stale sends,
+        // samples or IRQs. Selection alone need not advance the chip.
+        let mut stale = self.rendered & !mask;
+        while stale != 0 {
+            self.results[stale.trailing_zeros() as usize] = VoiceMix::default();
+            stale &= stale - 1;
+        }
+        self.rendered = mask;
+    }
 }
 
 impl Emulator<'_> {
@@ -253,9 +272,11 @@ impl Emulator<'_> {
                                         let slot = self.pcm.select_channel as usize;
                                         let value = self.pcm.write_latch as u16;
                                         self.pcm.ram2[slot][ix as usize] = value;
-                                        // Pan and effects commit on the low byte, just like RAM2.
+                                        // Pitch, pan and sends commit on the low byte.
                                         #[cfg(feature = "pcm-batched")]
-                                        if slot < 28 && (1..=2).contains(&ix) {
+                                        if ix == 0 {
+                                            self.live.pitch[slot] = value;
+                                        } else if slot < 28 && (1..=2).contains(&ix) {
                                             self.live.routes[slot][ix as usize - 1] =
                                                 expand_pair(value);
                                         }
@@ -368,40 +389,12 @@ impl Emulator<'_> {
         }
     }
     #[inline]
-    pub fn eram_unpack(&mut self, mut addr: i32, mut kind: i32) -> i32 {
-        addr = (addr & 16383i32);
-        let mut data: i32 = (self.pcm.eram[addr as usize] as i32);
-        let mut val: i32 = (data & 16383i32);
-        let mut sh: i32 = (((data).wrapping_shr(14i32 as u32)) & 3i32);
-        val = (val).wrapping_shl(18i32 as u32);
-        return (val).wrapping_shr(
-            (((18i32).wrapping_sub((sh).wrapping_mul(2i32))).wrapping_add(kind)) as u32,
-        );
+    pub fn eram_unpack(&mut self, addr: i32, kind: i32) -> i32 {
+        eram_unpack(&mut self.pcm.eram, addr, kind)
     }
     #[inline]
-    pub fn eram_pack(&mut self, mut addr: i32, mut val: i32) {
-        addr = (addr & 16383i32);
-        let mut sh: i32 = 0i32;
-        let mut top: i32 = (((val).wrapping_shr(13i32 as u32)) & 127i32);
-        if ((top & 64i32) != 0) {
-            top = (top ^ 127i32);
-        }
-        if (top >= 16i32) {
-            sh = 3i32;
-        } else {
-            if (top >= 4i32) {
-                sh = 2i32;
-            } else {
-                if (top >= 1i32) {
-                    sh = 1i32;
-                } else {
-                    sh = 0i32;
-                }
-            }
-        }
-        let mut data: i32 = (((val).wrapping_shr(((sh).wrapping_mul(2i32)) as u32)) & 16383i32);
-        data = (data | (sh).wrapping_shl(14i32 as u32));
-        self.pcm.eram[addr as usize] = (data as u16);
+    pub fn eram_pack(&mut self, addr: i32, val: i32) {
+        eram_pack(&mut self.pcm.eram, addr, val)
     }
     #[inline]
     pub fn PCM_Update(&mut self, cycles_target: u64) {
@@ -483,6 +476,8 @@ impl Emulator<'_> {
         budget: usize,
         workers: impl FnMut(PcmVoiceBatch<'_>, PcmVoiceBatch<'_>),
     ) {
+        #[cfg(feature = "pcm-profile")]
+        crate::pcm_trace_stage(0, 1);
         let mask = self.select_live_voices(budget);
         self.pcm_update_impl::<false, true>(cycles_target, 28, Some(mask), workers);
     }
@@ -621,790 +616,44 @@ impl Emulator<'_> {
                         self.pcm.tv_counter = (((self.pcm.tv_counter).wrapping_sub((1i32 as u32)))
                             & (16383i32 as u32));
                     }
-                    {
-                        let mut r318: i32 = (self.pcm.ram2[31i32 as usize][8i32 as usize] as i32);
-                        let mut a: i32 = (r318 & 32767i32);
-                        let mut b: i32 = (((16384i32).wrapping_sub(r318)) & 32767i32);
-                        if ((r318 & 32768i32) != 0) {
-                            self.pcm.ram2[31i32 as usize][9i32 as usize] = (a as u16);
-                        } else {
-                            self.pcm.ram2[31i32 as usize][10i32 as usize] = (a as u16);
-                        }
-                        if ((((16384i32).wrapping_sub(r318)) & 32768i32) != 0) {
-                            self.pcm.ram2[31i32 as usize][10i32 as usize] = (b as u16);
-                        } else {
-                            self.pcm.ram2[31i32 as usize][9i32 as usize] = (b as u16);
-                        }
+                    let (mut rcadd, mut rcadd2) = ([0; 6], [0; 6]);
+                    if !BATCHED || SIMD {
+                        (rcadd, rcadd2) = PcmEffects::new(&mut self.pcm).render();
                     }
-                    {
-                        let mut v1: i32 = (self.pcm.ram2[31i32 as usize][1i32 as usize] as i32);
-                        let mut m1: i32 = ((multi(
-                            (self.pcm.ram1[29i32 as usize][1i32 as usize] as i32),
-                            ((v1).wrapping_shr(8i32 as u32) as i8),
-                        ))
-                        .wrapping_shr(5i32 as u32));
-                        let mut m2: i32 =
-                            ((multi(self.pcm.rcsum[1i32 as usize], ((v1 & 255i32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                        self.pcm.ram1[29i32 as usize][1i32 as usize] = addclip20(
-                            ((m1).wrapping_shr(1i32 as u32) as u32),
-                            ((m2).wrapping_shr(1i32 as u32) as u32),
-                            (((m1 | m2) & 1i32) as u32),
-                        );
-                    }
-                    {
-                        let mut okey: i32 =
-                            ((((self.pcm.ram2[31i32 as usize][7i32 as usize] as i32) & 32i32)
-                                != 0i32) as i32);
-                        let mut active: i32 = (okey);
-                        let mut u: i32 = 0i32;
-                        {
-                            let result = calc_tv(
-                                self.pcm.tv_counter,
-                                1i32,
-                                (self.pcm.ram2[30i32 as usize][0i32 as usize] as i32),
-                                self.pcm.ram2[30i32 as usize][9i32 as usize],
-                                active,
-                            );
-                            self.pcm.ram2[30i32 as usize][9i32 as usize] = result.level;
-                            u = result.volume;
-                        };
-                    }
-                    {
-                        let mut v1: i32 = (self.pcm.ram2[30i32 as usize][1i32 as usize] as i32);
-                        let mut m1: i32 = ((multi(
-                            (self.pcm.ram1[29i32 as usize][0i32 as usize] as i32),
-                            (((v1).wrapping_shr(8i32 as u32)) as i8),
-                        ))
-                        .wrapping_shr(5i32 as u32));
-                        let mut m2: i32 =
-                            ((multi(self.pcm.rcsum[0i32 as usize], ((v1 & 255i32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                        self.pcm.ram1[29i32 as usize][0i32 as usize] = addclip20(
-                            ((m1).wrapping_shr(1i32 as u32) as u32),
-                            ((m2).wrapping_shr(1i32 as u32) as u32),
-                            (((m1 | m2) & 1i32) as u32),
-                        );
-                    }
-                    let mut rcadd: [i32; 6] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32];
-                    let mut rcadd2: [i32; 6] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32];
-                    {
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][4i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][0i32 as usize] as i32),
-                                (((v1).wrapping_shr(8i32 as u32)) as i8),
-                            ))
-                            .wrapping_shr(6i32 as u32));
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][1i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                1i32,
-                            );
-                            let mut s2: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][1i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
-                            let mut v3: i32 =
-                                (addclip20((m1 as u32), ((v2 ^ 1048575i32) as u32), (1i32 as u32))
-                                    as i32);
-                            self.pcm.ram1[29i32 as usize][4i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[29i32 as usize][5i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (s2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][4i32 as usize] as i32);
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][2i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                1i32,
-                            );
-                            let mut s2: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][2i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
-                            let mut v3: i32 = (addclip20(
-                                self.pcm.ram1[29i32 as usize][5i32 as usize],
-                                ((v2 ^ 1048575i32) as u32),
-                                (1i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[29i32 as usize][5i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][0i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (s2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][4i32 as usize] as i32);
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][3i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                1i32,
-                            );
-                            let mut s2: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][3i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
-                            let mut v3: i32 = (addclip20(
-                                self.pcm.ram1[28i32 as usize][0i32 as usize],
-                                ((v2 ^ 1048575i32) as u32),
-                                (1i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][0i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (s2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][5i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][5i32 as usize] as i32);
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][4i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                1i32,
-                            );
-                            let mut s2: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][4i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
-                            let mut v3: i32 = (addclip20(
-                                self.pcm.ram1[28i32 as usize][1i32 as usize],
-                                ((v2 ^ 1048575i32) as u32),
-                                (1i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][3i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (s2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][4i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][1i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][7i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][2i32 as usize] as i32),
-                                (((v1).wrapping_shr(8i32 as u32)) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][0i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut m2: i32 =
-                                ((multi(s1, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[29i32 as usize][2i32 as usize] = addclip20(
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (((m1 | m2) & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][0i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[29i32 as usize][4i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][8i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][3i32 as usize] as i32),
-                                (((v1).wrapping_shr(8i32 as u32)) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][8i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut m2: i32 =
-                                ((multi(s1, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[29i32 as usize][3i32 as usize] = addclip20(
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (((m1 | m2) & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][1i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[29i32 as usize][5i32 as usize] as i32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][2i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][0i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][9i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][3i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][2i32 as usize] as i32),
-                                (((v1).wrapping_shr(8i32 as u32)) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut m2: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][3i32 as usize] as i32),
-                                (((v1).wrapping_shr(8i32 as u32)) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][3i32 as usize] = addclip20(
-                                (v2 as u32),
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                ((m1 & 1i32) as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][5i32 as usize] = addclip20(
-                                (v2 as u32),
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][3i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][6i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[28i32 as usize][2i32 as usize] as i32),
-                                ((v1).wrapping_shr(8i32 as u32) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut v2: i32 = (addclip20(
-                                self.pcm.ram1[28i32 as usize][3i32 as usize],
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                ((m1 & 1i32) as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][3i32 as usize] = (v2 as u32);
-                            let mut m2: i32 =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = addclip20(
-                                self.pcm.ram1[28i32 as usize][2i32 as usize],
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][9i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][6i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(
-                                (self.pcm.ram1[28i32 as usize][4i32 as usize] as i32),
-                                ((v1).wrapping_shr(8i32 as u32) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut v2: i32 = (addclip20(
-                                self.pcm.ram1[28i32 as usize][5i32 as usize],
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                ((m1 & 1i32) as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][5i32 as usize] = (v2 as u32);
-                            let mut m2: i32 =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][4i32 as usize] = addclip20(
-                                self.pcm.ram1[28i32 as usize][4i32 as usize],
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.pcm.ram1[29i32 as usize][4i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][5i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][6i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][8i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v3: i32 = (addclip20(
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                (s1 as u32),
-                                ((m1 & 1i32) as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[29i32 as usize][5i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (v2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][4i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][3i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][6i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[29i32 as usize][4i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][4i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut v3: i32 = (addclip20(
-                                ((m1).wrapping_shr(1i32 as u32) as u32),
-                                (s1 as u32),
-                                ((m1 & 1i32) as u32),
-                            ) as i32);
-                            self.pcm.ram1[29i32 as usize][4i32 as usize] = (v3 as u32);
-                            let mut m2: i32 =
-                                ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][0i32 as usize] = addclip20(
-                                ((m2).wrapping_shr(1i32 as u32) as u32),
-                                (v2 as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][5i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][2i32 as usize] as i32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[29i32 as usize][0i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][5i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            self.pcm.ram1[28i32 as usize][5i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][6i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][10i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            self.pcm.ram1[28i32 as usize][5i32 as usize] = addclip20(
-                                self.pcm.ram1[28i32 as usize][5i32 as usize],
-                                (s1 as u32),
-                                (0i32 as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][2i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][6i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut t1: i32 = (addclip20(
-                                (s1 as u32),
-                                self.pcm.ram1[28i32 as usize][2i32 as usize],
-                                (0i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][5i32 as usize] = addclip20(
-                                (t1 as u32),
-                                self.pcm.ram1[28i32 as usize][5i32 as usize],
-                                (0i32 as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][7i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[28i32 as usize][11i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = addclip20(
-                                self.pcm.ram1[28i32 as usize][2i32 as usize],
-                                (s1 as u32),
-                                (0i32 as u32),
-                            );
-                            self.pcm.ram1[28i32 as usize][3i32 as usize] = (self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][3i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][7i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            let mut t1: i32 = (addclip20(
-                                (s1 as u32),
-                                self.pcm.ram1[28i32 as usize][2i32 as usize],
-                                (0i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][2i32 as usize] = addclip20(
-                                (t1 as u32),
-                                self.pcm.ram1[28i32 as usize][3i32 as usize],
-                                (0i32 as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[29i32 as usize][1i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][4i32 as usize] as i32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][8i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][2i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][5i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            rcadd[0i32 as usize] = m1;
-                            rcadd2[0i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            let mut t1: i32 = self.eram_unpack(
-                                (((self.pcm.ram2[29i32 as usize][10i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter))
-                                .wrapping_add((1i32 as u32))
-                                    as i32),
-                                0,
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[28i32 as usize][9i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[29i32 as usize][5i32 as usize] as i32),
-                            );
-                            self.pcm.ram1[29i32 as usize][5i32 as usize] = (t1 as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[30i32 as usize][3i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][2i32 as usize] as i32);
-                            let mut m1: i32 = ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            rcadd[1i32 as usize] = m1;
-                            rcadd2[1i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = (self.eram_unpack(
-                                (((self.pcm.ram2[29i32 as usize][11i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter))
-                                .wrapping_add((1i32 as u32))
-                                    as i32),
-                                0,
-                            )
-                                as u32);
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[31i32 as usize][9i32 as usize] as i32);
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][10i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[29i32 as usize][4i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[29i32 as usize][4i32 as usize] as i32),
-                            );
-                            let mut m1: i32 = ((multi(s1, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            let mut m2: i32 = ((multi(
-                                (self.pcm.ram1[29i32 as usize][5i32 as usize] as i32),
-                                ((v1).wrapping_shr(8i32 as u32) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut t2: i32 = (addclip20(
-                                (s1 as u32),
-                                ((((m1).wrapping_shr(1i32 as u32)) ^ 1048575i32) as u32),
-                                (1i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[29i32 as usize][5i32 as usize] = addclip20(
-                                (t2 as u32),
-                                (((m2).wrapping_shr(1i32 as u32)) as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 =
-                                (self.pcm.ram2[31i32 as usize][10i32 as usize] as i32);
-                            let mut s1: i32 = self.eram_unpack(
-                                ((self.pcm.ram2[29i32 as usize][11i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                0,
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[29i32 as usize][5i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[28i32 as usize][0i32 as usize] as i32),
-                            );
-                            let mut m1: i32 = ((multi(s1, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                .wrapping_shr(5i32 as u32));
-                            let mut m2: i32 = ((multi(
-                                (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32),
-                                ((v1).wrapping_shr(8i32 as u32) as i8),
-                            ))
-                            .wrapping_shr(5i32 as u32));
-                            let mut t2: i32 = (addclip20(
-                                (s1 as u32),
-                                ((((m1).wrapping_shr(1i32 as u32)) ^ 1048575i32) as u32),
-                                (1i32 as u32),
-                            ) as i32);
-                            self.pcm.ram1[28i32 as usize][1i32 as usize] = addclip20(
-                                (t2 as u32),
-                                (((m2).wrapping_shr(1i32 as u32)) as u32),
-                                ((m2 & 1i32) as u32),
-                            );
-                            self.eram_pack(
-                                ((self.pcm.ram2[29i32 as usize][9i32 as usize] as u32)
-                                    .wrapping_add(self.pcm.tv_counter)
-                                    as i32),
-                                (self.pcm.ram1[29i32 as usize][1i32 as usize] as i32),
-                            );
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[31i32 as usize][2i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[29i32 as usize][5i32 as usize] as i32);
-                            rcadd[2i32 as usize] =
-                                ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                    .wrapping_shr(5i32 as u32));
-                            rcadd2[2i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[31i32 as usize][3i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[29i32 as usize][5i32 as usize] as i32);
-                            rcadd[3i32 as usize] =
-                                ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                    .wrapping_shr(5i32 as u32));
-                            rcadd2[3i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[31i32 as usize][4i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32);
-                            rcadd[4i32 as usize] =
-                                ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                    .wrapping_shr(5i32 as u32));
-                            rcadd2[4i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                        }
-                        {
-                            let mut v1: i32 = (self.pcm.ram2[31i32 as usize][5i32 as usize] as i32);
-                            let mut v2: i32 = (self.pcm.ram1[28i32 as usize][1i32 as usize] as i32);
-                            rcadd[5i32 as usize] =
-                                ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8)))
-                                    .wrapping_shr(5i32 as u32));
-                            rcadd2[5i32 as usize] =
-                                ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
-                            let mut key: i32 = 1i32;
-                            let mut okey: i32 =
-                                ((((self.pcm.ram2[31i32 as usize][7i32 as usize] as i32) & 32i32)
-                                    != 0i32) as i32);
-                            let mut active: i32 = (((key != 0) && (okey != 0)) as i32);
-                            let mut kon: i32 = (((key != 0) && !(okey != 0)) as i32);
-                            let mut b15: bool = (((self.pcm.ram2[31i32 as usize][8i32 as usize]
-                                as i32)
-                                & 32768i32)
-                                != 0i32);
-                            let mut b6: bool =
-                                (((self.pcm.ram2[31i32 as usize][7i32 as usize] as i32) & 64i32)
-                                    != 0i32);
-                            let mut b7: bool =
-                                (((self.pcm.ram2[31i32 as usize][7i32 as usize] as i32) & 128i32)
-                                    != 0i32);
-                            let mut address_end: i32 =
-                                (self.pcm.ram1[31i32 as usize][0i32 as usize] as i32);
-                            let mut address_loop: i32 =
-                                (self.pcm.ram1[31i32 as usize][2i32 as usize] as i32);
-                            let mut sub_phase: i32 =
-                                ((self.pcm.ram2[31i32 as usize][8i32 as usize] as i32) & 16383i32);
-                            let mut step: i32 = (self.pcm.ram2[((self.pcm.ram2[31i32 as usize]
-                                [7i32 as usize]
-                                as i32)
-                                & 31i32)
-                                as usize][0i32 as usize]
-                                as i32);
-                            sub_phase = (sub_phase).wrapping_add(step);
-                            let mut sub_phase_of: i32 =
-                                (((sub_phase).wrapping_shr(14i32 as u32)) & 7i32);
-                            if (self.pcm.nfs != 0) {
-                                self.pcm.ram2[31i32 as usize][8i32 as usize] =
-                                    ((((self.pcm.ram2[31i32 as usize][8i32 as usize] as i32)
-                                        & !16383i32)
-                                        | (sub_phase & 16383i32))
-                                        as u16);
-                            }
-                            let mut address_cnt: i32 =
-                                (self.pcm.ram1[31i32 as usize][4i32 as usize] as i32);
-                            let mut cmp1a: i32 = (if b15 { address_loop } else { address_end });
-                            let mut address_cmp: bool =
-                                ((cmp1a & 1048575i32) == (address_cnt & 1048575i32));
-                            let mut next_address: i32 = address_cnt;
-                            let mut next_b15: bool = b15;
-                            let mut address_cnt2: i32 = (if ((kon != 0) || (!b6 && address_cmp)) {
-                                (if (!b6 && address_cmp) {
-                                    address_loop
-                                } else {
-                                    address_cnt
-                                })
-                            } else {
-                                address_cnt
-                            });
-                            let mut address_add: i32 =
-                                (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
-                                    1i32
-                                } else {
-                                    0i32
-                                });
-                            let mut address_sub: i32 = (if ((!address_cmp && b6) && b15) {
-                                1i32
-                            } else {
-                                0i32
-                            });
-                            address_cnt = (if b7 {
-                                (((address_cnt2)
-                                    .wrapping_sub(((address_add).wrapping_sub(address_sub))))
-                                    & 1048575i32)
-                            } else {
-                                (((address_cnt2)
-                                    .wrapping_add(((address_add).wrapping_sub(address_sub))))
-                                    & 1048575i32)
-                            });
-                            b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
-                            let mut cmp1b: i32 = (if b15 { address_loop } else { address_end });
-                            address_cmp = ((cmp1b & 1048575i32) == (address_cnt & 1048575i32));
-                            if (sub_phase_of >= 1i32) {
-                                next_address = address_cnt;
-                                next_b15 = b15;
-                            }
-                            if ((active != 0) && (self.pcm.nfs != 0)) {
-                                self.pcm.ram1[31i32 as usize][4i32 as usize] =
-                                    (next_address as u32);
-                            }
-                            if (self.pcm.nfs != 0) {
-                                self.pcm.ram2[31i32 as usize][8i32 as usize] =
-                                    ((((self.pcm.ram2[31i32 as usize][8i32 as usize] as i32)
-                                        & !32768i32)
-                                        | ((next_b15 as i32).wrapping_shl(15i32 as u32)))
-                                        as u16);
-                            }
-                            let mut t1: i32 = address_loop;
-                            let mut t2: i32 = ((self.pcm.ram1[31i32 as usize][4i32 as usize])
-                                .wrapping_sub((t1 as u32))
-                                as i32);
-                            let mut t3: i32 = (address_end).wrapping_sub(t2);
-                            let mut t4: i32 = (self.pcm.ram1[31i32 as usize][4i32 as usize] as i32);
-                            self.pcm.ram2[29i32 as usize][10i32 as usize] = (t3 as u16);
-                            self.pcm.ram2[29i32 as usize][11i32 as usize] = (t4 as u16);
-                        }
-                    }
-                    self.pcm.ram1[31i32 as usize][1i32 as usize] = (0i32 as u32);
-                    self.pcm.ram1[31i32 as usize][3i32 as usize] = (0i32 as u32);
-                    self.pcm.rcsum[0i32 as usize] = 0i32;
-                    self.pcm.rcsum[1i32 as usize] = 0i32;
                     #[cfg(feature = "pcm-simd")]
                     if SIMD {
                         self.render_simd_voices(voice_active_all as u32, rcadd, rcadd2);
                     }
                     if !SIMD {
+                        #[cfg(not(feature = "pcm-batched"))]
                         let mut results = [VoiceMix::default(); REG_SLOTS as usize];
                         if BATCHED {
-                            let pitch = self.pcm.ram2.map(|row| row[0]);
-                            // Partition on the median chosen row. The two workers still
-                            // borrow disjoint slices, and results retain chip slot order.
+                            // Core 0 runs effects as well as its voices. Give core 1
+                            // one extra voice from each half to balance that work.
+                            // Rows remain disjoint and reduction retains slot order.
                             let mask = selection.unwrap_or((1 << voice_slots) - 1);
+                            #[cfg(feature = "pcm-batched")]
+                            self.live.prepare_results(mask);
+                            // Only the live bus commits every pitch through PCM_Write.
+                            // Other callers can edit RAM2 directly between steps.
+                            let snapshot;
+                            #[cfg(feature = "pcm-batched")]
+                            let cached = selection.map(|_| &self.live.pitch);
+                            #[cfg(not(feature = "pcm-batched"))]
+                            let cached: Option<&[u16; 32]> = None;
+                            let pitch = if let Some(pitch) = cached {
+                                pitch
+                            } else {
+                                snapshot = self.pcm.ram2.map(|row| row[0]);
+                                &snapshot
+                            };
+                            #[cfg(feature = "pcm-batched")]
+                            let results = &mut self.live.results;
                             let mut upper = mask;
-                            for _ in 0..mask.count_ones() / 2 {
+                            let reserve = option_env!("JV_PCM_CORE0_RESERVE")
+                                .map(|value| value.parse::<u32>().unwrap())
+                                .unwrap_or(1);
+                            for _ in 0..(mask.count_ones() / 2).saturating_sub(reserve) {
                                 upper &= upper - 1;
                             }
                             let split = if upper == 0 {
@@ -1412,8 +661,10 @@ impl Emulator<'_> {
                             } else {
                                 upper.trailing_zeros() as usize
                             };
-                            let (ram1_a, ram1_b) = self.pcm.ram1[..voice_slots].split_at_mut(split);
-                            let (ram2_a, ram2_b) = self.pcm.ram2[..voice_slots].split_at_mut(split);
+                            let (voices1, effects1) = self.pcm.ram1.split_at_mut(28);
+                            let (voices2, effects2) = self.pcm.ram2.split_at_mut(28);
+                            let (ram1_a, ram1_b) = voices1[..voice_slots].split_at_mut(split);
+                            let (ram2_a, ram2_b) = voices2[..voice_slots].split_at_mut(split);
                             let (out_a, out_b) = results[..voice_slots].split_at_mut(split);
                             #[cfg(feature = "pcm-window")]
                             let (windows_a, windows_b) =
@@ -1425,12 +676,25 @@ impl Emulator<'_> {
                             let routes: Option<&[[i32; 2]; 28]> = None;
                             let batch = VoiceInputs {
                                 waves: self.waves,
-                                pitch: &pitch,
+                                pitch,
                                 nfs: self.pcm.nfs != 0,
                                 tv_counter: self.pcm.tv_counter,
                             };
+                            let mut effects = PcmEffects {
+                                ram1: effects1,
+                                step: pitch[(effects2[3][7] & 31) as usize],
+                                ram2: effects2,
+                                eram: &mut self.pcm.eram,
+                                rcsum: &mut self.pcm.rcsum,
+                                tv_counter: self.pcm.tv_counter,
+                                nfs: self.pcm.nfs,
+                            };
+                            let mut shared = || {
+                                (rcadd, rcadd2) = effects.render();
+                            };
                             workers(
                                 PcmVoiceBatch {
+                                    before: Some(&mut shared),
                                     batch,
                                     keys: voice_active_all as u32,
                                     selected: mask ^ upper,
@@ -1442,6 +706,7 @@ impl Emulator<'_> {
                                     out: out_a,
                                 },
                                 PcmVoiceBatch {
+                                    before: None,
                                     batch,
                                     keys: (voice_active_all as u32) >> split,
                                     selected: upper >> split,
@@ -1454,76 +719,76 @@ impl Emulator<'_> {
                                 },
                             );
                         }
-                        let mut slot: i32 = 0i32;
+                        #[cfg(feature = "pcm-profile")]
+                        crate::pcm_trace_stage(0, 5);
+                        let mut slot = 0;
                         let (mut left, mut right, mut send0, mut send1) = (0, 0, 0, 0);
-                        'loop8: while (slot < REG_SLOTS) {
-                            let index = slot as usize;
-                            let (sampl, sampr, rc0, rc1, irq) = if BATCHED {
-                                results[index]
-                            } else if index >= voice_slots {
-                                VoiceMix::default()
-                            } else {
-                                let step =
-                                    self.pcm.ram2[(self.pcm.ram2[index][7] & 31) as usize][0];
-                                render_voice(
-                                    &mut self.pcm.ram1[index],
-                                    &mut self.pcm.ram2[index],
-                                    self.waves,
-                                    self.pcm.nfs != 0,
-                                    self.pcm.tv_counter,
-                                    voice_active_all & (1 << index) != 0,
-                                    i32::from(step),
-                                    None,
-                                )
+                        // Reduce each span in slot order, then insert the effects
+                        // immediately before the next slot. Keeping these boundaries
+                        // explicit removes a per-slot dispatch without regrouping sums.
+                        macro_rules! span {
+                            ($end:expr) => {
+                                while slot < $end {
+                                    let index = slot as usize;
+                                    let (sampl, sampr, rc0, rc1, irq) = if BATCHED {
+                                        #[cfg(feature = "pcm-batched")]
+                                        let results = &self.live.results;
+                                        results[index]
+                                    } else if index >= voice_slots {
+                                        VoiceMix::default()
+                                    } else {
+                                        let step = self.pcm.ram2
+                                            [(self.pcm.ram2[index][7] & 31) as usize][0];
+                                        render_voice(
+                                            &mut self.pcm.ram1[index],
+                                            &mut self.pcm.ram2[index],
+                                            self.waves,
+                                            self.pcm.nfs != 0,
+                                            self.pcm.tv_counter,
+                                            voice_active_all & (1 << index) != 0,
+                                            i32::from(step),
+                                            None,
+                                        )
+                                    };
+                                    {
+                                        if irq && self.pcm.irq_assert == 0 {
+                                            if self.pcm.nfs != 0 {
+                                                self.pcm.ram2[index][8] |= 0x4000;
+                                            }
+                                            self.pcm.irq_assert = 1;
+                                            self.pcm.irq_channel = slot as u32;
+                                            self.MCU_GA_SetGAInt(5, 1);
+                                        }
+                                        send0 = mix20(send0, rc0);
+                                        send1 = mix20(send1, rc1);
+                                        left = mix20(left, sampl);
+                                        right = mix20(right, sampr);
+                                    }
+                                    slot += 1;
+                                }
                             };
-                            {
-                                if irq && self.pcm.irq_assert == 0 {
-                                    if self.pcm.nfs != 0 {
-                                        self.pcm.ram2[index][8] |= 0x4000;
-                                    }
-                                    self.pcm.irq_assert = 1;
-                                    self.pcm.irq_channel = slot as u32;
-                                    self.MCU_GA_SetGAInt(5, 1);
-                                }
-                                // Effects are inserted BEFORE the corresponding slot.
-                                // Keep all four sums signed until the chip state is committed.
-                                match slot {
-                                    16 => {
-                                        left = mix20(left, rcadd[0]);
-                                        send1 = mix20(send1, rcadd2[0]);
-                                    }
-                                    17 => {
-                                        right = mix20(right, rcadd[1]);
-                                        send1 = mix20(send1, rcadd2[1]);
-                                    }
-                                    20 => {
-                                        left = mix20(left, rcadd[2]);
-                                        send0 = mix20(send0, rcadd2[2]);
-                                    }
-                                    21 => {
-                                        right = mix20(right, rcadd[3]);
-                                        send1 = mix20(send1, rcadd2[3]);
-                                    }
-                                    22 => {
-                                        left = mix20(left, rcadd[4]);
-                                        send0 = mix20(send0, rcadd2[4]);
-                                    }
-                                    27 => {
-                                        right = mix20(right, rcadd[5]);
-                                        send1 = mix20(send1, rcadd2[5]);
-                                        // RAM1 exposes the mix just before the last voice.
-                                        self.pcm.ram1[31][1] = left as u32 & 0xfffff;
-                                        self.pcm.ram1[31][3] = right as u32 & 0xfffff;
-                                    }
-                                    _ => {}
-                                }
-                                send0 = mix20(send0, rc0);
-                                send1 = mix20(send1, rc1);
-                                left = mix20(left, sampl);
-                                right = mix20(right, sampr);
-                            }
-                            slot += 1;
                         }
+                        span!(16);
+                        left = mix20(left, rcadd[0]);
+                        send1 = mix20(send1, rcadd2[0]);
+                        span!(17);
+                        right = mix20(right, rcadd[1]);
+                        send1 = mix20(send1, rcadd2[1]);
+                        span!(20);
+                        left = mix20(left, rcadd[2]);
+                        send0 = mix20(send0, rcadd2[2]);
+                        span!(21);
+                        right = mix20(right, rcadd[3]);
+                        send1 = mix20(send1, rcadd2[3]);
+                        span!(22);
+                        left = mix20(left, rcadd[4]);
+                        send0 = mix20(send0, rcadd2[4]);
+                        span!(27);
+                        right = mix20(right, rcadd[5]);
+                        send1 = mix20(send1, rcadd2[5]);
+                        self.pcm.ram1[31][1] = left as u32 & 0xfffff;
+                        self.pcm.ram1[31][3] = right as u32 & 0xfffff;
+                        span!(28);
                         self.pcm.accum_l = left & 0xfffff;
                         self.pcm.accum_r = right & 0xfffff;
                         self.pcm.rcsum[0] = send0 & 0xfffff;
@@ -1545,6 +810,656 @@ impl Emulator<'_> {
             self.pcm.cycles = (self.pcm.cycles)
                 .wrapping_add((samples_this_block as u64).wrapping_mul((CYCLES_PER_SAMPLE as u64)));
         }
+    }
+}
+
+// Effects own rows 28..31 and delay RAM. Voices only read their pitch
+// words, which this step leaves unchanged. The reduction still runs in order.
+struct PcmEffects<'a> {
+    step: u16,
+    ram1: &'a mut [[u32; 8]],
+    ram2: &'a mut [[u16; 16]],
+    eram: &'a mut [u16; 16384],
+    rcsum: &'a mut [i32; 2],
+    tv_counter: u32,
+    nfs: u32,
+}
+impl PcmEffects<'_> {
+    fn new(pcm: &mut PcmState) -> PcmEffects<'_> {
+        PcmEffects {
+            step: pcm.ram2[(pcm.ram2[31][7] & 31) as usize][0],
+            ram1: &mut pcm.ram1[28..],
+            ram2: &mut pcm.ram2[28..],
+            eram: &mut pcm.eram,
+            rcsum: &mut pcm.rcsum,
+            tv_counter: pcm.tv_counter,
+            nfs: pcm.nfs,
+        }
+    }
+    #[inline]
+    fn render(&mut self) -> ([i32; 6], [i32; 6]) {
+        {
+            let mut r318: i32 = (self.ram2[3][8i32 as usize] as i32);
+            let mut a: i32 = (r318 & 32767i32);
+            let mut b: i32 = (((16384i32).wrapping_sub(r318)) & 32767i32);
+            if ((r318 & 32768i32) != 0) {
+                self.ram2[3][9i32 as usize] = (a as u16);
+            } else {
+                self.ram2[3][10i32 as usize] = (a as u16);
+            }
+            if ((((16384i32).wrapping_sub(r318)) & 32768i32) != 0) {
+                self.ram2[3][10i32 as usize] = (b as u16);
+            } else {
+                self.ram2[3][9i32 as usize] = (b as u16);
+            }
+        }
+        {
+            let mut v1: i32 = (self.ram2[3][1i32 as usize] as i32);
+            let mut m1: i32 = ((multi(
+                (self.ram1[1][1i32 as usize] as i32),
+                ((v1).wrapping_shr(8i32 as u32) as i8),
+            ))
+            .wrapping_shr(5i32 as u32));
+            let mut m2: i32 = ((multi((*self.rcsum)[1i32 as usize], ((v1 & 255i32) as i8)))
+                .wrapping_shr(5i32 as u32));
+            self.ram1[1][1i32 as usize] = addclip20(
+                ((m1).wrapping_shr(1i32 as u32) as u32),
+                ((m2).wrapping_shr(1i32 as u32) as u32),
+                (((m1 | m2) & 1i32) as u32),
+            );
+        }
+        {
+            let mut okey: i32 = ((((self.ram2[3][7i32 as usize] as i32) & 32i32) != 0i32) as i32);
+            let mut active: i32 = (okey);
+            let mut u: i32 = 0i32;
+            {
+                let result = calc_tv(
+                    self.tv_counter,
+                    1i32,
+                    (self.ram2[2][0i32 as usize] as i32),
+                    self.ram2[2][9i32 as usize],
+                    active,
+                );
+                self.ram2[2][9i32 as usize] = result.level;
+                u = result.volume;
+            };
+        }
+        {
+            let mut v1: i32 = (self.ram2[2][1i32 as usize] as i32);
+            let mut m1: i32 = ((multi(
+                (self.ram1[1][0i32 as usize] as i32),
+                (((v1).wrapping_shr(8i32 as u32)) as i8),
+            ))
+            .wrapping_shr(5i32 as u32));
+            let mut m2: i32 = ((multi((*self.rcsum)[0i32 as usize], ((v1 & 255i32) as i8)))
+                .wrapping_shr(5i32 as u32));
+            self.ram1[1][0i32 as usize] = addclip20(
+                ((m1).wrapping_shr(1i32 as u32) as u32),
+                ((m2).wrapping_shr(1i32 as u32) as u32),
+                (((m1 | m2) & 1i32) as u32),
+            );
+        }
+        let mut rcadd = [0; 6];
+        let mut rcadd2 = [0; 6];
+        {
+            {
+                let mut v1: i32 = (self.ram2[2][4i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[1][0i32 as usize] as i32),
+                    (((v1).wrapping_shr(8i32 as u32)) as i8),
+                ))
+                .wrapping_shr(6i32 as u32));
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][1i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    1i32,
+                );
+                let mut s2: i32 = self.eram_unpack(
+                    ((self.ram2[0][1i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
+                let mut v3: i32 =
+                    (addclip20((m1 as u32), ((v2 ^ 1048575i32) as u32), (1i32 as u32)) as i32);
+                self.ram1[1][4i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[1][5i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (s2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][4i32 as usize] as i32);
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][2i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    1i32,
+                );
+                let mut s2: i32 = self.eram_unpack(
+                    ((self.ram2[0][2i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
+                let mut v3: i32 = (addclip20(
+                    self.ram1[1][5i32 as usize],
+                    ((v2 ^ 1048575i32) as u32),
+                    (1i32 as u32),
+                ) as i32);
+                self.ram1[1][5i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][0i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (s2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][4i32 as usize] as i32);
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][3i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    1i32,
+                );
+                let mut s2: i32 = self.eram_unpack(
+                    ((self.ram2[0][3i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
+                let mut v3: i32 = (addclip20(
+                    self.ram1[0][0i32 as usize],
+                    ((v2 ^ 1048575i32) as u32),
+                    (1i32 as u32),
+                ) as i32);
+                self.ram1[0][0i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][1i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (s2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.ram1[0][2i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[0][5i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][5i32 as usize] as i32);
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][4i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    1i32,
+                );
+                let mut s2: i32 = self.eram_unpack(
+                    ((self.ram2[0][4i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v2: i32 = (if ((v1 & 48i32) != 0i32) { s1 } else { 0i32 });
+                let mut v3: i32 = (addclip20(
+                    self.ram1[0][1i32 as usize],
+                    ((v2 ^ 1048575i32) as u32),
+                    (1i32 as u32),
+                ) as i32);
+                self.ram1[0][1i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][3i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (s2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.ram1[0][4i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[1][1i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][7i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[1][2i32 as usize] as i32),
+                    (((v1).wrapping_shr(8i32 as u32)) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][0i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut m2: i32 = ((multi(s1, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[1][2i32 as usize] = addclip20(
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (((m1 | m2) & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][0i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[1][4i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][8i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[1][3i32 as usize] as i32),
+                    (((v1).wrapping_shr(8i32 as u32)) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][8i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut m2: i32 = ((multi(s1, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[1][3i32 as usize] = addclip20(
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (((m1 | m2) & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][1i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[1][5i32 as usize] as i32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][2i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][0i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][9i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][3i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[1][2i32 as usize] as i32),
+                    (((v1).wrapping_shr(8i32 as u32)) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut m2: i32 = ((multi(
+                    (self.ram1[1][3i32 as usize] as i32),
+                    (((v1).wrapping_shr(8i32 as u32)) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                self.ram1[0][3i32 as usize] = addclip20(
+                    (v2 as u32),
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    ((m1 & 1i32) as u32),
+                );
+                self.ram1[0][5i32 as usize] = addclip20(
+                    (v2 as u32),
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][3i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][1i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][6i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[0][2i32 as usize] as i32),
+                    ((v1).wrapping_shr(8i32 as u32) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut v2: i32 = (addclip20(
+                    self.ram1[0][3i32 as usize],
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    ((m1 & 1i32) as u32),
+                ) as i32);
+                self.ram1[0][3i32 as usize] = (v2 as u32);
+                let mut m2: i32 = ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][2i32 as usize] = addclip20(
+                    self.ram1[0][2i32 as usize],
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.ram1[0][1i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[0][9i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][6i32 as usize] as i32);
+                let mut m1: i32 = ((multi(
+                    (self.ram1[0][4i32 as usize] as i32),
+                    ((v1).wrapping_shr(8i32 as u32) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut v2: i32 = (addclip20(
+                    self.ram1[0][5i32 as usize],
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    ((m1 & 1i32) as u32),
+                ) as i32);
+                self.ram1[0][5i32 as usize] = (v2 as u32);
+                let mut m2: i32 = ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][4i32 as usize] = addclip20(
+                    self.ram1[0][4i32 as usize],
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.ram1[1][4i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[1][5i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][6i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][1i32 as usize] as i32);
+                let mut m1: i32 =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][8i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v3: i32 = (addclip20(
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    (s1 as u32),
+                    ((m1 & 1i32) as u32),
+                ) as i32);
+                self.ram1[0][1i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[1][5i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (v2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][4i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][3i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][6i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[1][4i32 as usize] as i32);
+                let mut m1: i32 =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][4i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut v3: i32 = (addclip20(
+                    ((m1).wrapping_shr(1i32 as u32) as u32),
+                    (s1 as u32),
+                    ((m1 & 1i32) as u32),
+                ) as i32);
+                self.ram1[1][4i32 as usize] = (v3 as u32);
+                let mut m2: i32 = ((multi(v3, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][0i32 as usize] = addclip20(
+                    ((m2).wrapping_shr(1i32 as u32) as u32),
+                    (v2 as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][5i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][2i32 as usize] as i32),
+                );
+                self.eram_pack(
+                    ((self.ram2[1][0i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][5i32 as usize] as i32),
+                );
+            }
+            {
+                self.ram1[0][5i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[0][6i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][10i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                self.ram1[0][5i32 as usize] =
+                    addclip20(self.ram1[0][5i32 as usize], (s1 as u32), (0i32 as u32));
+                self.ram1[0][2i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[1][2i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][6i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut t1: i32 =
+                    (addclip20((s1 as u32), self.ram1[0][2i32 as usize], (0i32 as u32)) as i32);
+                self.ram1[0][5i32 as usize] =
+                    addclip20((t1 as u32), self.ram1[0][5i32 as usize], (0i32 as u32));
+                self.ram1[0][2i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[0][7i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[0][11i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                self.ram1[0][2i32 as usize] =
+                    addclip20(self.ram1[0][2i32 as usize], (s1 as u32), (0i32 as u32));
+                self.ram1[0][3i32 as usize] = (self.eram_unpack(
+                    ((self.ram2[1][3i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][7i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                let mut t1: i32 =
+                    (addclip20((s1 as u32), self.ram1[0][2i32 as usize], (0i32 as u32)) as i32);
+                self.ram1[0][2i32 as usize] =
+                    addclip20((t1 as u32), self.ram1[0][3i32 as usize], (0i32 as u32));
+                self.eram_pack(
+                    ((self.ram2[1][1i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][4i32 as usize] as i32),
+                );
+                self.eram_pack(
+                    ((self.ram2[0][8i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][1i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][2i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][5i32 as usize] as i32);
+                let mut m1: i32 =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd[0i32 as usize] = m1;
+                rcadd2[0i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                let mut t1: i32 = self.eram_unpack(
+                    (((self.ram2[1][10i32 as usize] as u32).wrapping_add(self.tv_counter))
+                        .wrapping_add((1i32 as u32)) as i32),
+                    0,
+                );
+                self.eram_pack(
+                    ((self.ram2[0][9i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[1][5i32 as usize] as i32),
+                );
+                self.ram1[1][5i32 as usize] = (t1 as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[2][3i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][2i32 as usize] as i32);
+                let mut m1: i32 =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd[1i32 as usize] = m1;
+                rcadd2[1i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                self.ram1[0][1i32 as usize] = (self.eram_unpack(
+                    (((self.ram2[1][11i32 as usize] as u32).wrapping_add(self.tv_counter))
+                        .wrapping_add((1i32 as u32)) as i32),
+                    0,
+                ) as u32);
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][9i32 as usize] as i32);
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][10i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                self.eram_pack(
+                    ((self.ram2[1][4i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[1][4i32 as usize] as i32),
+                );
+                let mut m1: i32 =
+                    ((multi(s1, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                let mut m2: i32 = ((multi(
+                    (self.ram1[1][5i32 as usize] as i32),
+                    ((v1).wrapping_shr(8i32 as u32) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut t2: i32 = (addclip20(
+                    (s1 as u32),
+                    ((((m1).wrapping_shr(1i32 as u32)) ^ 1048575i32) as u32),
+                    (1i32 as u32),
+                ) as i32);
+                self.ram1[1][5i32 as usize] = addclip20(
+                    (t2 as u32),
+                    (((m2).wrapping_shr(1i32 as u32)) as u32),
+                    ((m2 & 1i32) as u32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][10i32 as usize] as i32);
+                let mut s1: i32 = self.eram_unpack(
+                    ((self.ram2[1][11i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    0,
+                );
+                self.eram_pack(
+                    ((self.ram2[1][5i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[0][0i32 as usize] as i32),
+                );
+                let mut m1: i32 =
+                    ((multi(s1, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                let mut m2: i32 = ((multi(
+                    (self.ram1[0][1i32 as usize] as i32),
+                    ((v1).wrapping_shr(8i32 as u32) as i8),
+                ))
+                .wrapping_shr(5i32 as u32));
+                let mut t2: i32 = (addclip20(
+                    (s1 as u32),
+                    ((((m1).wrapping_shr(1i32 as u32)) ^ 1048575i32) as u32),
+                    (1i32 as u32),
+                ) as i32);
+                self.ram1[0][1i32 as usize] = addclip20(
+                    (t2 as u32),
+                    (((m2).wrapping_shr(1i32 as u32)) as u32),
+                    ((m2 & 1i32) as u32),
+                );
+                self.eram_pack(
+                    ((self.ram2[1][9i32 as usize] as u32).wrapping_add(self.tv_counter) as i32),
+                    (self.ram1[1][1i32 as usize] as i32),
+                );
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][2i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[1][5i32 as usize] as i32);
+                rcadd[2i32 as usize] =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd2[2i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][3i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[1][5i32 as usize] as i32);
+                rcadd[3i32 as usize] =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd2[3i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][4i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][1i32 as usize] as i32);
+                rcadd[4i32 as usize] =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd2[4i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+            }
+            {
+                let mut v1: i32 = (self.ram2[3][5i32 as usize] as i32);
+                let mut v2: i32 = (self.ram1[0][1i32 as usize] as i32);
+                rcadd[5i32 as usize] =
+                    ((multi(v2, ((v1).wrapping_shr(8i32 as u32) as i8))).wrapping_shr(5i32 as u32));
+                rcadd2[5i32 as usize] =
+                    ((multi(v2, ((v1 & 255i32) as i8))).wrapping_shr(5i32 as u32));
+                let mut key: i32 = 1i32;
+                let mut okey: i32 =
+                    ((((self.ram2[3][7i32 as usize] as i32) & 32i32) != 0i32) as i32);
+                let mut active: i32 = (((key != 0) && (okey != 0)) as i32);
+                let mut kon: i32 = (((key != 0) && !(okey != 0)) as i32);
+                let mut b15: bool = (((self.ram2[3][8i32 as usize] as i32) & 32768i32) != 0i32);
+                let mut b6: bool = (((self.ram2[3][7i32 as usize] as i32) & 64i32) != 0i32);
+                let mut b7: bool = (((self.ram2[3][7i32 as usize] as i32) & 128i32) != 0i32);
+                let mut address_end: i32 = (self.ram1[3][0i32 as usize] as i32);
+                let mut address_loop: i32 = (self.ram1[3][2i32 as usize] as i32);
+                let mut sub_phase: i32 = ((self.ram2[3][8i32 as usize] as i32) & 16383i32);
+                sub_phase = sub_phase.wrapping_add(i32::from(self.step));
+                let mut sub_phase_of: i32 = (((sub_phase).wrapping_shr(14i32 as u32)) & 7i32);
+                if (self.nfs != 0) {
+                    self.ram2[3][8i32 as usize] =
+                        ((((self.ram2[3][8i32 as usize] as i32) & !16383i32)
+                            | (sub_phase & 16383i32)) as u16);
+                }
+                let mut address_cnt: i32 = (self.ram1[3][4i32 as usize] as i32);
+                let mut cmp1a: i32 = (if b15 { address_loop } else { address_end });
+                let mut address_cmp: bool = ((cmp1a & 1048575i32) == (address_cnt & 1048575i32));
+                let mut next_address: i32 = address_cnt;
+                let mut next_b15: bool = b15;
+                let mut address_cnt2: i32 = (if ((kon != 0) || (!b6 && address_cmp)) {
+                    (if (!b6 && address_cmp) {
+                        address_loop
+                    } else {
+                        address_cnt
+                    })
+                } else {
+                    address_cnt
+                });
+                let mut address_add: i32 =
+                    (if (((!address_cmp && b6) && !b15) || (!address_cmp && !b6)) {
+                        1i32
+                    } else {
+                        0i32
+                    });
+                let mut address_sub: i32 = (if ((!address_cmp && b6) && b15) {
+                    1i32
+                } else {
+                    0i32
+                });
+                address_cnt = (if b7 {
+                    (((address_cnt2).wrapping_sub(((address_add).wrapping_sub(address_sub))))
+                        & 1048575i32)
+                } else {
+                    (((address_cnt2).wrapping_add(((address_add).wrapping_sub(address_sub))))
+                        & 1048575i32)
+                });
+                b15 = (b6 && (((b15 as i32) ^ (address_cmp as i32)) != 0));
+                let mut cmp1b: i32 = (if b15 { address_loop } else { address_end });
+                address_cmp = ((cmp1b & 1048575i32) == (address_cnt & 1048575i32));
+                if (sub_phase_of >= 1i32) {
+                    next_address = address_cnt;
+                    next_b15 = b15;
+                }
+                if ((active != 0) && (self.nfs != 0)) {
+                    self.ram1[3][4i32 as usize] = (next_address as u32);
+                }
+                if (self.nfs != 0) {
+                    self.ram2[3][8i32 as usize] = ((((self.ram2[3][8i32 as usize] as i32)
+                        & !32768i32)
+                        | ((next_b15 as i32).wrapping_shl(15i32 as u32)))
+                        as u16);
+                }
+                let mut t1: i32 = address_loop;
+                let mut t2: i32 = ((self.ram1[3][4i32 as usize]).wrapping_sub((t1 as u32)) as i32);
+                let mut t3: i32 = (address_end).wrapping_sub(t2);
+                let mut t4: i32 = (self.ram1[3][4i32 as usize] as i32);
+                self.ram2[1][10i32 as usize] = (t3 as u16);
+                self.ram2[1][11i32 as usize] = (t4 as u16);
+            }
+        }
+        self.ram1[3][1i32 as usize] = (0i32 as u32);
+        self.ram1[3][3i32 as usize] = (0i32 as u32);
+        (*self.rcsum)[0i32 as usize] = 0i32;
+        (*self.rcsum)[1i32 as usize] = 0i32;
+        (rcadd, rcadd2)
+    }
+    fn eram_unpack(&mut self, addr: i32, kind: i32) -> i32 {
+        eram_unpack(self.eram, addr, kind)
+    }
+    #[inline]
+    fn eram_pack(&mut self, addr: i32, val: i32) {
+        eram_pack(self.eram, addr, val)
     }
 }
 
@@ -1610,35 +1525,7 @@ fn render_voice(
             != 0i32) as i32);
     }
     irq_flag = (irq_flag ^ (b7 as i32));
-    let mut nibble_address: i32 = (if (!b6 && nibble_cmp1) {
-        address_loop
-    } else {
-        address
-    });
-    let mut address_b4: i32 = (((nibble_address & 16i32) != 0i32) as i32);
-    let mut wave_address: i32 = (((nibble_address).wrapping_shr(5i32 as u32)) & 1048575i32);
-    let mut xor2: i32 = (address_b4 ^ (b7 as i32));
-    let mut check1: i32 = (xor2 & active);
-    let mut xor1: i32 = ((b15 as i32) ^ (!nibble_cmp1 as i32));
-    let mut nibble_add: i32 = ((if b6 {
-        ((check1 != 0) && (xor1 != 0))
-    } else {
-        (!nibble_cmp1 && (check1 != 0))
-    }) as i32);
-    let mut nibble_subtract: i32 =
-        ((((b6 && !(xor1 != 0)) && (active != 0)) && !(xor2 != 0)) as i32);
-    wave_address = (if b7 {
-        (((wave_address).wrapping_sub(((nibble_add).wrapping_sub(nibble_subtract)))) & 1048575i32)
-    } else {
-        (((wave_address).wrapping_add(((nibble_add).wrapping_sub(nibble_subtract)))) & 1048575i32)
-    });
-    let mut newnibble: i32 = (source.byte(((hiaddr << 20) | wave_address) as u32, true) as i32);
-    let mut newnibble_sel: i32 = (address_b4 ^ (((b6 || !nibble_cmp1) && (okey != 0)) as i32));
-    newnibble = (if (newnibble_sel != 0) {
-        (((newnibble).wrapping_shr(4i32 as u32)) & 15i32)
-    } else {
-        (newnibble & 15i32)
-    });
+    let initial_direction = b15;
     let mut sub_phase: i32 = ((ram2[8i32 as usize] as i32) & 16383i32);
     let mut interp_ratio: i32 = (((sub_phase).wrapping_shr(7i32 as u32)) & 127i32);
     sub_phase = (sub_phase).wrapping_add(step);
@@ -1647,39 +1534,49 @@ fn render_voice(
         ram2[8i32 as usize] =
             ((((ram2[8i32 as usize] as i32) & !16383i32) | (sub_phase & 16383i32)) as u16);
     }
-    // Forward playback away from the end block cannot turn or loop
-    // during these four reads. All four deltas use the old scale. The
-    // saved address can still enter the next block on a four-step carry.
-    let packed = if !b7 && !b15 && !nibble_cmp1 {
-        source.deltas(((hiaddr << 20) | address) as u32)
+    // Ping-pong playback can run backwards for thousands of steps.
+    // Read the four bytes in ascending address order in either direction.
+    // Leave endpoints, bank crossings and transient direction flags to
+    // the chip walk below. Without ping-pong, b15 clears after tap 0.
+    let descending = b7 ^ b15;
+    // Mirror the 20-bit offset so position and phase always advance.
+    let mirror = if descending { 0xfffff } else { 0 };
+    let start = address ^ mirror;
+    let distance = ((cmp1 ^ mirror) - start) & 0xfffff;
+    let packed = if (!b15 || b6) && distance >= 4 {
+        let first = (address - (mirror & 3)) & 0xfffff;
+        source.deltas(((hiaddr << 20) | first) as u32)
     } else {
         None
     };
     let (
         [samp0, samp1, samp2, samp3],
-        [nibble_cmp2, nibble_cmp3, nibble_cmp4, nibble_cmp5],
+        [nibble_cmp3, nibble_cmp4, nibble_cmp5],
         next_address,
         usenew,
         next_b15,
     ) = if let Some(word) = packed {
-        let next = (address + sub_phase_of.min(4)) & 0xfffff;
+        let carry = sub_phase_of.min(4);
+        let next = ((start + carry) & 0xfffff) ^ mirror;
+        let word = if descending { word.swap_bytes() } else { word };
         let samples = word.to_le_bytes().map(|byte| byte as i8 as i32);
+        // Which of taps 1..3 still use tap 0's scale?
+        let pos = start & 15;
         (
             samples,
-            [true; 4],
+            [pos < 15, pos < 14, pos < 13],
             next,
             (next ^ address) & 0xffff0 != 0,
-            false,
+            b15,
         )
     } else {
         let mut address_cnt: i32 = address;
         let mut samp0: i32 =
             ((source.byte(((hiaddr << 20) | address_cnt) as u32, false) as i8) as i32);
-        let mut nibble_cmp2: bool = ((address & 1048560i32) == (address_cnt & 1048560i32));
         let mut address_cmp: bool = (((if b15 { address_loop } else { address_end }) & 1048575i32)
             == (address_cnt & 1048575i32));
         let mut next_address: i32 = address_cnt;
-        let mut usenew: bool = !nibble_cmp2;
+        let mut usenew = false;
         let mut next_b15: bool = b15;
         let mut address_cnt2: i32 = (if ((kon != 0) || (!b6 && address_cmp)) {
             (if (!b6 && address_cmp) {
@@ -1816,7 +1713,7 @@ fn render_voice(
         }
         (
             [samp0, samp1, samp2, samp3],
-            [nibble_cmp2, nibble_cmp3, nibble_cmp4, nibble_cmp5],
+            [nibble_cmp3, nibble_cmp4, nibble_cmp5],
             next_address,
             usenew,
             next_b15,
@@ -1830,10 +1727,37 @@ fn render_voice(
             | ((next_b15 as i32).wrapping_shl(15i32 as u32)))
             as u16);
     }
+    // The first tap always uses the current scale. Even when the other
+    // three do too, a four-sample carry can latch the next block's scale.
+    let latch_scale = keyed && nfs && (usenew || kon != 0);
+    let newnibble = if nibble_cmp3 && nibble_cmp4 && nibble_cmp5 && !latch_scale {
+        old_nib
+    } else {
+        // Scale bytes contain two 16-sample blocks. Follow the original
+        // direction here, before any turn during the four-tap walk.
+        let base = if !b6 && nibble_cmp1 {
+            address_loop
+        } else {
+            address
+        };
+        // Bit 4 selects the half of the byte. At a ping-pong endpoint
+        // the next block lies in the opposite direction. An ordinary
+        // loop uses the loop address directly, without stepping a block.
+        let high = base & 16 != 0;
+        let advance = b6 || !nibble_cmp1;
+        let backwards = b6 && (initial_direction != nibble_cmp1);
+        let mut offset = base >> 5;
+        if advance && active != 0 && (high ^ b7 ^ backwards) {
+            offset += if b7 ^ backwards { -1 } else { 1 };
+        }
+        let byte = source.byte(((hiaddr << 20) | (offset & 0xfffff)) as u32, true);
+        let upper = high ^ (advance && okey != 0);
+        i32::from(if upper { byte >> 4 } else { byte & 15 })
+    };
     let old_shift = (10 - old_nib) & 15;
     let new_shift = (10 - newnibble) & 15;
     let shift = |same| if same { old_shift } else { new_shift };
-    let s0 = shift(nibble_cmp2);
+    let s0 = old_shift;
     let s1 = shift(nibble_cmp3);
     let s2 = shift(nibble_cmp4);
     let initial = sx20(ram1[5] as i32);
@@ -1935,17 +1859,9 @@ fn render_voice(
         };
         let (sampl, sampr) = stereo_mul_shift5(sample3, pan);
         let (rc0, rc1) = stereo_mul_shift5(sample3, rc);
-        if ((key != 0) && (nfs)) {
-            ram2[7i32 as usize] = (((ram2[7i32 as usize] as i32) & !61472i32) as u16);
-            ram2[7i32 as usize] = (((ram2[7i32 as usize] as i32)
-                | (if (usenew || (kon != 0)) {
-                    newnibble
-                } else {
-                    old_nib
-                })
-                .wrapping_shl(12i32 as u32)) as u16);
-            ram2[7i32 as usize] =
-                (((ram2[7i32 as usize] as i32) | (key).wrapping_shl(5i32 as u32)) as u16);
+        if keyed && nfs {
+            let scale = if latch_scale { newnibble } else { old_nib };
+            ram2[7] = (ram2[7] & 0x0fff) | 0x20 | ((scale as u16) << 12);
         }
         if !(active != 0) {
             if (nfs) {
@@ -1972,7 +1888,10 @@ struct VoiceInputs<'a> {
 }
 
 /// A disjoint group of PCM slots for one chip step.
+/// The first batch also runs shared effects before its voices. Dispatch the
+/// second batch first to overlap those effects with the second worker.
 pub struct PcmVoiceBatch<'a> {
+    before: Option<&'a mut (dyn FnMut() + Send)>,
     batch: VoiceInputs<'a>,
     keys: u32,
     selected: u32,
@@ -1985,7 +1904,16 @@ pub struct PcmVoiceBatch<'a> {
 }
 
 impl PcmVoiceBatch<'_> {
-    pub fn render(self) {
+    pub fn render(mut self) {
+        #[cfg(feature = "pcm-profile")]
+        let core = usize::from(self.before.is_none());
+        if let Some(before) = self.before.take() {
+            #[cfg(feature = "pcm-profile")]
+            crate::pcm_trace_stage(0, 2);
+            before();
+        }
+        #[cfg(feature = "pcm-profile")]
+        crate::pcm_trace_stage(core, 3);
         let mut selected = self.selected;
         while selected != 0 {
             let slot = selected.trailing_zeros() as usize;
@@ -2011,6 +1939,130 @@ impl PcmVoiceBatch<'_> {
     }
 }
 
+#[cfg(all(test, feature = "pcm-window"))]
+#[test]
+fn packed_deltas_match_address_walk_at_boundaries() {
+    let waves: [u8; 256] = core::array::from_fn(|i| (i * 53 + 0x73) as u8);
+    let mut window = crate::wave_window::WaveWindow::EMPTY;
+    // Both line parities, ROM mirroring and the 20-bit address wrap.
+    for base in [0, 16, 240, 0xffff0] {
+        for pos in 0..16 {
+            for distance in 0..=5 {
+                for (flags, direction) in [
+                    (0x3020, 0),
+                    (0x3060, 0),
+                    (0x3060, 0x8000),
+                    (0x30a0, 0),
+                    (0x30e0, 0x8000),
+                ] {
+                    for step in [0, 0x4000, 0x8000, 0xc000, 0xffff] {
+                        let mut a = [0u32; 8];
+                        a[4] = base + pos;
+                        let backwards = (flags & 0x80 != 0) ^ (direction != 0);
+                        let endpoint = if backwards {
+                            a[4].wrapping_sub(distance)
+                        } else {
+                            a[4] + distance
+                        } & 0xfffff;
+                        a[0] = if direction == 0 { endpoint } else { 42 };
+                        a[2] = if direction != 0 { endpoint } else { 42 };
+                        let mut b = [0; 16];
+                        b[7] = flags;
+                        b[8] = direction | 1;
+                        let (mut c, mut d) = (a, b);
+                        let expected =
+                            render_voice(&mut a, &mut b, &waves[..], true, 0, true, step, None);
+                        let actual = render_voice(
+                            &mut c,
+                            &mut d,
+                            (&waves[..], &mut window),
+                            true,
+                            0,
+                            true,
+                            step,
+                            None,
+                        );
+                        assert_eq!((expected, a, b), (actual, c, d));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scale_latch_can_change_without_a_tap_crossing() {
+    let waves = [0x73; 64];
+    // At offset 12 all four taps use the old scale. Key-on loads the
+    // low nibble, and only a full four-step carry reaches the high one.
+    for (flags, step, scale) in [(0x9000, 0, 3), (0x9020, 0xc000, 9), (0x9020, 0xffff, 7)] {
+        let mut a = [0; 8];
+        a[0] = 63;
+        a[4] = 12;
+        let mut b = [0; 16];
+        b[7] = flags;
+        b[8] = 1;
+        render_voice(&mut a, &mut b, &waves[..], true, 0, true, step, None);
+        assert_eq!(b[7], (scale << 12) | 0x20);
+    }
+}
+
+#[cfg(all(test, feature = "pcm-batched"))]
+#[test]
+fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
+    let waves = [0; 256];
+    let mut em = Emulator::new(&[], &[], &waves);
+    let render = |a: PcmVoiceBatch<'_>, b: PcmVoiceBatch<'_>| {
+        a.render();
+        b.render();
+    };
+    for slot in [0, 12, 27] {
+        em.pcm.ram2[slot][4] = 0x100;
+    }
+    em.pcm_update_live(1, 3, render);
+    for slot in [0, 12, 27] {
+        em.live.results[slot] = (100, 200, 300, 400, true);
+    }
+
+    // Row 27 finishes. Row 0 is a release tail and gets stolen.
+    // Selection can change even when no render is due.
+    em.pcm.ram2[27][4] = 0;
+    em.pcm.ram2[0][4] = 0;
+    em.pcm.ram2[0][10] = 1;
+    em.pcm_update_live(em.pcm.cycles, 1, render);
+    assert_eq!(em.live.stolen, 1);
+    em.pcm_update_live(em.pcm.cycles + 1, 1, render);
+    assert_eq!(em.live_voice_mask(), 1 << 12);
+    assert_eq!(em.live.results, [VoiceMix::default(); 28]);
+    assert_eq!(em.pcm.irq_assert, 0);
+    assert_eq!(
+        (em.pcm.accum_l, em.pcm.accum_r, em.pcm.rcsum),
+        (0, 0, [0; 2])
+    );
+
+    em.live.results[12] = (1, 2, 3, 4, true);
+    em.PCM_Reset();
+    assert_eq!(em.live.rendered, 0);
+    assert_eq!(em.live.results, [VoiceMix::default(); 28]);
+}
+
+#[cfg(all(test, feature = "pcm-batched"))]
+#[test]
+fn pitch_follows_ram2_commit_and_reset() {
+    let mut em = Emulator::new(&[], &[], &[]);
+    for slot in 0..32 {
+        em.PCM_Write(0x3e, slot);
+        em.PCM_Write(0x10, 0xab);
+        assert_eq!(em.live.pitch[slot as usize], 0);
+        em.PCM_Write(0x11, slot + 1);
+        assert_eq!(em.live.pitch[slot as usize], 0xab01 + u16::from(slot));
+    }
+    em.pcm.ram2[31][7] = 30;
+    assert_eq!(PcmEffects::new(&mut em.pcm).step, 0xab1f);
+    em.PCM_Reset();
+    assert_eq!(em.live.pitch, [0; 32]);
+}
+
 #[cfg(all(test, feature = "pcm-batched"))]
 #[test]
 fn routing_follows_ram2_commit_and_reset() {
@@ -2025,4 +2077,58 @@ fn routing_follows_ram2_commit_and_reset() {
     assert_eq!(em.pcm.ram2[27][1..3], [0x807f, 0x1ff]);
     em.PCM_Reset();
     assert_eq!(em.live.routes[27], [0, 0]);
+}
+
+#[cfg(all(test, feature = "pcm-batched"))]
+#[test]
+fn effects_and_voices_can_run_concurrently() {
+    extern crate std;
+    let waves = [0x51; 256];
+    let mut serial = Emulator::new(&[], &[], &waves);
+    let mut parallel = Emulator::new(&[], &[], &waves);
+    let mut seed = 0x31415926u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for nfs in [0, 1] {
+        serial.pcm.nfs = nfs;
+        serial.pcm.voice_mask = (1 << 28) - 1;
+        serial.pcm.voice_mask_pending = serial.pcm.voice_mask;
+        for row in &mut serial.pcm.ram1 {
+            for word in row {
+                *word = random() & 0xfffff;
+            }
+        }
+        for row in &mut serial.pcm.ram2 {
+            for word in row {
+                *word = random() as u16;
+            }
+        }
+        for word in &mut serial.pcm.eram {
+            *word = random() as u16;
+        }
+        parallel.pcm = serial.pcm;
+        parallel.frames = serial.frames;
+        parallel.checksum = serial.checksum;
+        for _ in 0..32 {
+            let target = serial.pcm.cycles + 1;
+            serial.pcm_update_with_workers(target, 28, |a, b| {
+                a.render();
+                b.render();
+            });
+            parallel.pcm_update_with_workers(target, 28, |a, b| {
+                std::thread::scope(|scope| {
+                    let worker = scope.spawn(|| b.render());
+                    a.render();
+                    worker.join().unwrap();
+                });
+            });
+            assert_eq!(serial.pcm, parallel.pcm);
+            assert_eq!(serial.checksum, parallel.checksum);
+            assert_eq!(serial.frames, parallel.frames);
+        }
+    }
 }

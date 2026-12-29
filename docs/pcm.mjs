@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 const ink='#162e45', muted='#475f74', teal='#00796f', blue='#315fb4', gold='#a85812'
 const svg = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1380" width="1320" height="1380" role="img" aria-labelledby="title desc">
 <title id="title">JV-880 PCM data flow at 28 tones</title>
-<desc id="desc">Four signed 8-bit deltas and a 4-bit scale update a signed 20-bit reference and feed a separate interpolation path. Each core transforms fourteen rows of wave data. Core zero mixes the results in slot order. The previous accumulation supplies this step's stereo output.</desc>
+<desc id="desc">Four signed 8-bit deltas and a 4-bit scale update a signed 20-bit reference and feed a separate interpolation path. Core zero processes effects and thirteen tones while core one processes fifteen tones. Core zero mixes the results in slot order. The previous accumulation supplies this step's stereo output.</desc>
 <defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path fill="${muted}" d="M0 0L10 5L0 10Z"/></marker></defs>
 <rect width="1320" height="1380" fill="#f6f8fb"/>
 <g font-family="Lato,Arial,sans-serif" fill="${ink}">`]
@@ -36,8 +36,8 @@ for(const x of [260,570,900]) arrow('M'+x+' 194h50',true)
 arrow('M1115 230v68')
 section(280,'02    PIO TX BELOW 5 FRAMES    /    CORE 0')
 box(40,298,310,'Previous stereo mix','s20 → 2 × s16 per channel',gold)
-box(380,298,310,'Previous effects sends','16-bit RAM · 14 data + 2 shift',gold)
-box(720,298,560,'Select rows and snapshot pitch','32 × u16 pitch steps · split at median selected row')
+box(380,298,310,'Effects overlap core 1','16-bit RAM · 14 data + 2 shift',gold)
+box(720,298,560,'Select rows and snapshot pitch','32 × u16 pitch steps · core 0 gets fewer tones')
 arrow('M1000 370v67')
 section(416,'03    ONE TONE    /    FROM FLASH TO A SIGNED 20-BIT SAMPLE')
 box(40,437,330,'Flash → SRAM on a miss','16 bytes per block · 4 × 32-bit loads',teal)
@@ -47,13 +47,13 @@ arrow('M370 473h50')
 arrow('M820 473H770')
 arrow('M595 509v19H205v21')
 rect(40,549,330,156,'#ffffff',10)
-text(60,578,'Five byte lookups per step',20,ink,700)
+text(60,578,'Four or five bytes per step',20,ink,700)
 for(let i=0;i<5;i++){
   const x=60+i*59
   rect(x,593,54,39,i===0?gold:teal)
   text(x+27,619,i===0?'u8':'Δ'+i,18,'white',700,'middle')
 }
-text(60,661,'Scale byte → select one u4',17,gold,700)
+text(60,661,'Optional scale byte → one u4',17,gold,700)
 text(60,686,'Four signed changes · 4 × s8',17,teal,700)
 arrow('M370 627h50')
 rect(420,549,350,156,'#e2ebfc',10)
@@ -84,7 +84,7 @@ columns.forEach(([x,n,label,detail,color],index)=>{
   text(x,512,detail,17,muted,400,'middle')
   for(const y of [534,662]){
     const w=112/n
-    for(let i=0;i<14;i++) for(let j=0;j<n;j++){
+    for(let i=0;i<(y===534?13:15);i++) for(let j=0;j<n;j++){
       rect(x-56+j*w,y+7*i,w-2,5,index===0&&j===0?gold:color,1)
     }
     if(index+1<columns.length) arrow('M'+(x+65)+' '+(y+48)+'H'+(columns[index+1][0]-66))
@@ -92,7 +92,7 @@ columns.forEach(([x,n,label,detail,color],index)=>{
 })
 for(const [i,y] of [583,711].entries()){
   svg.push(`<g transform="translate(72 ${y}) rotate(-90)">`)
-  text(0,0,'Core '+i+' × 14',16,ink,700,'middle')
+  text(0,0,'Core '+i+' × '+(i===0?13:15),16,ink,700,'middle')
   svg.push('</g>')
 }
 text(154,784,'4 MiB ROM',16,teal,700,'middle')
@@ -103,8 +103,8 @@ section(833,'05    JOIN AND OUTPUT    /    CORE 0')
 box(900,850,380,'Mix 28 slots in order','Round → s20 clip per add · first IRQ',gold)
 arrow('M900 886H830')
 box(490,850,340,'State for next step','s20 stereo mix + s20 sends',gold)
-text(40,877,'140 logical ROM lookups per step',21,ink,700)
-text(40,905,'893 cycles/tone before shared work',18,muted)
+text(40,877,'112–140 logical ROM bytes per step',21,ink,700)
+text(40,905,'Core 0 also processes effects',18,muted)
 box(40,946,260,'Held DAC pair','2 × stereo s16',gold)
 box(350,946,260,'Rounded mean','s32 sum → s16 per channel')
 box(660,946,260,'CPU FIFO push','1 × u32 packed stereo')

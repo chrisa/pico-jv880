@@ -168,3 +168,17 @@ fn read_wave(waves: &[u8], address: u32) -> u8 {
         0
     }
 }
+
+/// Simulator phase markers. Enabled only for instrumented builds.
+#[cfg(feature = "pcm-profile")]
+#[no_mangle]
+pub static PCM_TRACE: [core::sync::atomic::AtomicU32; 2] = [
+    core::sync::atomic::AtomicU32::new(0),
+    core::sync::atomic::AtomicU32::new(0),
+];
+
+#[cfg(feature = "pcm-profile")]
+#[inline(always)]
+pub fn pcm_trace_stage(core: usize, stage: u32) {
+    PCM_TRACE[core].store(stage, core::sync::atomic::Ordering::Relaxed);
+}
