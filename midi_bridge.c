@@ -52,8 +52,10 @@ static void send_bytes(int fd, const unsigned char *data, size_t len) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3)
-        errx(2, "usage: %s ALSA_SOURCE UART", argv[0]);
+    if (argc != 2 && argc != 3)
+        errx(2, "usage: %s [ALSA_SOURCE] UART", argv[0]);
+    const char *source = argc == 3 ? argv[1] : NULL;
+    const char *uart = argv[argc - 1];
     signal(SIGINT, stop);
     signal(SIGTERM, stop);
     snd_seq_t *seq;
@@ -62,15 +64,17 @@ int main(int argc, char **argv) {
     int port = check(snd_seq_create_simple_port(seq, "MIDI In",
         SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
         SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION), "input port");
-    snd_seq_addr_t src;
-    check(snd_seq_parse_address(seq, &src, argv[1]), "keyboard");
+    snd_seq_addr_t src = {0};
+    if (source)
+        check(snd_seq_parse_address(seq, &src, source), "MIDI source");
     snd_midi_event_t *decoder;
     check(snd_midi_event_new(32, &decoder), "decoder");
     snd_midi_event_no_status(decoder, 1);
-    int fd = open_uart(argv[2]);
-    check(snd_seq_connect_from(seq, port, src.client, src.port), "connect keyboard");
-    fprintf(stderr, "%s (%d:%d) -> %d:%d -> %s, 31250 baud, channel 1\n",
-        argv[1], src.client, src.port, snd_seq_client_id(seq), port, argv[2]);
+    int fd = open_uart(uart);
+    if (source)
+        check(snd_seq_connect_from(seq, port, src.client, src.port), "connect MIDI source");
+    fprintf(stderr, "ALSA input %d:%d -> %s, 31250 baud, preserving MIDI channels\n",
+        snd_seq_client_id(seq), port, uart);
     int count = check(snd_seq_poll_descriptors_count(seq, POLLIN), "poll count");
     struct pollfd fds[count];
     check(snd_seq_poll_descriptors(seq, fds, count, POLLIN), "poll descriptors");
@@ -81,7 +85,7 @@ int main(int argc, char **argv) {
         snd_seq_event_t *ev;
         int rc = -EAGAIN;
         while (!stopping && (rc = snd_seq_event_input(seq, &ev)) >= 0) {
-            if (ev->type == SND_SEQ_EVENT_PORT_UNSUBSCRIBED &&
+            if (source && ev->type == SND_SEQ_EVENT_PORT_UNSUBSCRIBED &&
                 ev->data.connect.sender.client == src.client &&
                 ev->data.connect.sender.port == src.port) {
                 stopping = 1;
@@ -104,17 +108,19 @@ int main(int argc, char **argv) {
             long len = snd_midi_event_decode(decoder, msg, sizeof(msg), ev);
             if (len <= 0)
                 continue;
-            msg[0] &= 0xf0;
             send_bytes(fd, msg, len);
-            if (msg[0] == 0x90 && msg[2] && ++notes == 1)
+            if ((msg[0] & 0xf0) == 0x90 && msg[2] && ++notes == 1)
                 fprintf(stderr, "First Note On forwarded\n");
         }
         if (!stopping && rc != -EAGAIN && rc != -EINTR)
             check(rc, "read MIDI");
     }
-    // Release sustain and held keys when the keyboard or bridge goes away.
-    const unsigned char release[] = {0xb0, 64, 0, 0xb0, 123, 0};
-    send_bytes(fd, release, sizeof(release));
+    // Release sustain and held keys on every channel when the bridge exits.
+    for (unsigned channel = 0; channel < 16; ++channel) {
+        const unsigned char release[] = {0xb0 | channel, 64, 0,
+                                         0xb0 | channel, 123, 0};
+        send_bytes(fd, release, sizeof(release));
+    }
     close(fd);
     snd_midi_event_free(decoder);
     snd_seq_close(seq);

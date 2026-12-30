@@ -108,15 +108,25 @@ encoder from 3.3 V; connect CLK to GP2, DT to GP3 and SW to GP12.
 
 ## Linux MIDI bridge
 
-The optional Linux keyboard bridge connects an ALSA MIDI source to the UART
-input. Build it with `cc -O2 -o out/midi-bridge midi_bridge.c -lasound`, then
-run it with the ALSA source name and UART path, for example:
+The Linux MIDI bridge forwards ALSA channel messages to the UART input,
+preserving their channels. Build it with
+`cc -O2 -o out/midi-bridge midi_bridge.c -lasound`. To connect a keyboard,
+run it with the ALSA source name and UART path:
 
 ```sh
 out/midi-bridge "Arturia KeyStep 37:0" /dev/ttyUSB0
 ```
 
-It exits when the keyboard disconnects.
+For MIDI file playback, omit the source and run `aplaymidi` in another terminal:
+
+```sh
+out/midi-bridge /dev/ttyUSB0
+aplaymidi -p "JV-880 Pico:0" song.mid
+```
+
+The bridge skips SysEx, clock and transport messages. It exits on Ctrl-C or
+when the selected keyboard disconnects, releasing sustain and held notes on
+all channels.
 
 ## Licence
 
