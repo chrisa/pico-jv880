@@ -4,6 +4,7 @@
 mod clock;
 
 mod h8_io;
+mod h8_metrics;
 
 mod h8_panel;
 
@@ -59,15 +60,23 @@ fn run(controller: Controller, mut port: h8_panel::Port) -> ! {
         em.reset(NVRAM);
         port.run(em, 128_000);
         rprintln!("H8 booted, MIDI ready={} traps={}", em.midi_ready, em.traps);
+        h8_metrics::reset();
+        let wall_start = now();
+        let emulated_start = em.mcu.cycles;
+        let mut reports = 0;
         let mut cursor = 0;
         let mut active = 0;
         loop {
+            let started = now();
             port.run(em, 16_000);
+            h8_metrics::add(h8_metrics::RUN, now().wrapping_sub(started));
             assert_eq!(em.traps, 0);
             // Snapshot at most four times a second while processing MIDI.
             // An idle link needs no extra reads once the release tails end.
             if cursor != em.uart_read_ptr || active != 0 {
+                let started = now();
                 let slots = active_slots(em);
+                h8_metrics::add(h8_metrics::REPORT, now().wrapping_sub(started));
                 if cursor != em.uart_read_ptr || active != slots {
                     let received =
                         (em.uart_read_ptr.wrapping_sub(cursor)) % em.uart_buffer.len() as u32;
@@ -79,6 +88,13 @@ fn run(controller: Controller, mut port: h8_panel::Port) -> ! {
                 }
                 cursor = em.uart_read_ptr;
                 active = slots;
+            }
+            reports += 1;
+            if reports % 4 == 0 {
+                let [run, queue, read, control, pace, report] = h8_metrics::snapshot();
+                rprintln!("H8 profile wall_us={} emulated_us={} run_us={} queue_us={} read_us={} control_us={} pace_us={} report_us={}",
+                    now().wrapping_sub(wall_start), (em.mcu.cycles-emulated_start)/20,
+                    run, queue, read, control, pace, report);
             }
         }
     }

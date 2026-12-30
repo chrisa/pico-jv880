@@ -189,6 +189,7 @@ fn service(
     let mut bursts = 0u32;
     let mut sent = 0u32;
     let mut wire_us = 0u32;
+    let mut control_us = 0u32;
 
     let mut next_report = now().wrapping_add(5_000_000);
     loop {
@@ -198,8 +199,8 @@ fn service(
         };
 
         if (now().wrapping_sub(next_report) as i32) >= 0 {
-            rprintln!("Live H8 uptime_ms={} wire_cycle={} SPI writes={} bursts={} midi={} errors={} dropped={} lcd_updates={}",
-                now() / 1000, cycle, sent, bursts, panel.bytes, panel.errors, panel.dropped, panel.display.updates);
+            rprintln!("Live H8 uptime_ms={} wire_cycle={} SPI writes={} bursts={} wire_us={} control_us={} midi={} errors={} dropped={} lcd_updates={}",
+                now() / 1000, cycle, sent, bursts, wire_us, control_us, panel.bytes, panel.errors, panel.dropped, panel.display.updates);
             next_report = now().wrapping_add(5_000_000);
         }
         let posted = matches!(command, Command::Write(..));
@@ -232,7 +233,9 @@ fn service(
         // bursts have been acknowledged. The PCM enforces timestamp order.
         let mut request = TimedPacket::EMPTY;
         assert!(request.push(command, cycle));
+        let started = now();
         let response = transfer(&ready, &mut panel, &request);
+        control_us = control_us.wrapping_add(now().wrapping_sub(started));
         if command == Command::ClearTiming {
             bursts = 0;
             sent = 0;
@@ -274,9 +277,11 @@ impl Controller {
     fn post(&mut self, command: Command, cycle: u32) {
         if !self.tx.ready() {
             self.timing.stalls += 1;
+            let started = now();
             while !self.tx.ready() {
                 spin_loop();
             }
+            crate::h8_metrics::add(crate::h8_metrics::QUEUE, now().wrapping_sub(started));
         }
         assert!(self.tx.enqueue((command, cycle)).is_ok());
         self.timing.peak = self.timing.peak.max(self.tx.len());
@@ -330,7 +335,9 @@ impl PcmLink for Controller {
                     while (now().wrapping_sub(deadline) as i32) < 0 {
                         spin_loop();
                     }
-                    self.timing.pace_us += now().wrapping_sub(start);
+                    let elapsed = now().wrapping_sub(start);
+                    self.timing.pace_us += elapsed;
+                    crate::h8_metrics::add(crate::h8_metrics::PACE, elapsed);
                 }
             }
             Command::Write(..) => {
@@ -349,12 +356,22 @@ impl PcmLink for Controller {
             _ => {
                 let start = now();
                 self.post(command, cycle);
+                let wait_started = now();
                 let (byte, latch) = loop {
                     if let Some(response) = self.rx.dequeue() {
                         break response;
                     }
                     spin_loop();
                 };
+                let waited = now().wrapping_sub(wait_started);
+                crate::h8_metrics::add(
+                    if matches!(command, Command::Read(_)) {
+                        crate::h8_metrics::READ
+                    } else {
+                        crate::h8_metrics::CONTROL
+                    },
+                    waited,
+                );
                 data = byte;
                 match command {
                     Command::Reset => {

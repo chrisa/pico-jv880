@@ -1,3 +1,4 @@
 /target/
 /out/
 /roms/*.bin
+__pycache__/
