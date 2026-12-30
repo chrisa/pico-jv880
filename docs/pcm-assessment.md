@@ -69,7 +69,7 @@ Each picoem run measured 1,024 steps at quantum 1. The output checksums match th
 
 ### Where core 0's stack goes
 
-The [SPI server](../firmware/src/pcm_async.rs) owns a static 1,024-byte queue for 128 events. Its indices still reset on the reset command. The [batched renderer](../core/src/pcm.rs) keeps 560 bytes of voice results and a four-byte mask per emulator. Workers overwrite selected rows before ordered reduction. Only rows leaving the last rendered mask need clearing. A selection change without a chip step leaves that mask intact. A regression test covers finished and stolen voices, stale sends and IRQs, a no-step update and reset.
+The [SPI server](../firmware/src/pcm_async.rs) owns a static 1,024-byte queue for 128 events. Its indices still reset on the reset command. The [batched renderer](../pcm/src/pcm.rs) keeps 560 bytes of voice results and a four-byte mask per emulator. Workers overwrite selected rows before ordered reduction. Only rows leaving the last rendered mask need clearing. A selection change without a chip step leaves that mask intact. A regression test covers finished and stolen voices, stale sends and IRQs, a no-step update and reset.
 
 | Live windowed 20-slot release frame | Before | After |
 |---|---:|---:|
@@ -98,7 +98,7 @@ The board ran `JV_PCM_WINDOW=1 JV_PCM_SLOTS=20 cargo run` with the clocks and pr
 
 Each run measured 1,024 sustain steps at quantum 1. At 20 tones this saved 1,833.4 cycles per step. The original build projected an underrun at step 55. A separate replay used the pre-table host core to check both DAC words and the selected mask at each step. At 24 tones the mean is still 463 cycles above the deadline, at 28 it is 1,881 cycles above, before live I/O.
 
-The [implemented decoder](../core/src/pcm_helpers.rs) packs the counter shift, arithmetic shift, ramp flag, scaled increment and level-write mask into one 32-bit word for each of 256 speeds. It is 1,024 bytes in SRAM. Groups 0–A ramp by a fixed amount. Groups B–F scale the distance to the target. C–F gate writes independently of gain updates. The M33 compiler inlined the three roles and the live voice batch occupies 3,852 bytes. The original prototype used a different word layout.
+The [implemented decoder](../pcm/src/pcm_helpers.rs) packs the counter shift, arithmetic shift, ramp flag, scaled increment and level-write mask into one 32-bit word for each of 256 speeds. It is 1,024 bytes in SRAM. Groups 0–A ramp by a fixed amount. Groups B–F scale the distance to the target. C–F gate writes independently of gain updates. The M33 compiler inlined the three roles and the live voice batch occupies 3,852 bytes. The original prototype used a different word layout.
 
 An isolated comparison checked the original and new helper's level and gain for 37,748,736 cases. It covered all speeds, all 4,096 relevant counter phases, both activity states, all three roles and six levels per speed/phase pair including target crossings, with varied targets. The unit tests cover crossing, rounding, high-bit masking, inactive filter setup and deferred writes.
 
@@ -196,13 +196,13 @@ These shorter controlled trials used the same seven-note fixture and 256 measure
 
 The [prototype patch](../out/envelope-table.patch) computes one word per speed at compile time. Bits 0–3 hold the mode, bits 4–7 the shift, and bits 9 upward the unsigned ramp magnitude before the sign adjustment. The target, current level, counter-dependent nibble, write cadence, active flag, crossing and distinct volume rules remain dynamic. It preserves the integer algorithm. The analogous idea in the presentation is designing a cheap index and doing the expensive invariant work when constructing the table.
 
-There are 84 calls to [calc_tv](../core/src/pcm_helpers.rs) per full step in the original compiled image. Its prologue saves eight registers. Inlining also makes the three constant envelope roles visible to the optimizer. In the table build the standalone symbol disappears. The fair comparison to forced inlining alone is about 1,056 further cycles per step. That difference includes changes in layout and register allocation. Charging the entire improvement to faster arithmetic would be misleading.
+There are 84 calls to [calc_tv](../pcm/src/pcm_helpers.rs) per full step in the original compiled image. Its prologue saves eight registers. Inlining also makes the three constant envelope roles visible to the optimizer. In the table build the standalone symbol disappears. The fair comparison to forced inlining alone is about 1,056 further cycles per step. That difference includes changes in layout and register allocation. Charging the entire improvement to faster arithmetic would be misleading.
 
 ## Instruction choice and data locality
 
 ### Waveform addressing
 
-In the baseline, 22.72 of 28 rows per step used a packed word load (81.2%). Starting at offsets 13–15 forced a full address walk even on forward playback. The [window cache](../core/src/wave_window.rs) now combines the last word of one tagged line and the first word of the next for these offsets. This works across either parity without changing the 1,680-byte allocation. The [voice renderer](../core/src/pcm.rs) checks distance to the endpoint modulo 20 bits. It keeps the general walk for possible turns, reverse playback, reads spanning a bank boundary and unmapped ROM.
+In the baseline, 22.72 of 28 rows per step used a packed word load (81.2%). Starting at offsets 13–15 forced a full address walk even on forward playback. The [window cache](../pcm/src/wave_window.rs) now combines the last word of one tagged line and the first word of the next for these offsets. This works across either parity without changing the 1,680-byte allocation. The [voice renderer](../pcm/src/pcm.rs) checks distance to the endpoint modulo 20 bits. It keeps the general walk for possible turns, reverse playback, reads spanning a bank boundary and unmapped ROM.
 
 Both direct and windowed paths now defer the scale lookup until a tap needs another block or the chip must latch a new scale. The saved direction before a turn determines which scale to fetch. At offset 12 a four-step carry can update the scale even though all taps used the previous one. Regression tests cover this, key-on, both line parities, short loops, ping-pong endpoints and wrapping.
 
@@ -216,7 +216,7 @@ In the baseline ELF, `PcmVoiceBatch::render` is 2,924 bytes. Its prologue saves 
 
 The slow path carries address, loop direction, scale-selection flags, samples and next-state results into a common continuation. Splitting it into a separate function by itself lost time in the trial. A better test is to consume packed deltas and old scale locally, returning only updated state and the interpolated sample. Compare cycle counts alongside SP accesses and code size. A shorter instruction stream can still lose through extra memory traffic.
 
-The current M33 code already uses `SXTB`, `SBFX` and arithmetic shifts to unpack deltas, seven `SMULWB/SMULWT` instructions for the three interpolation products and four route products, and `SSAT #20` for clipping. [The helper definitions](../core/src/pcm_helpers.rs) show the scaling. Keep the per-tap rounding and saturation. A dual halfword dot product would combine terms too early. The filter has five ordinary multiplies and the two gain stages another four. Inspect multiply/shift dependencies and independent loads before hand scheduling them. The transcript's Hazard3 cycle rules do not establish M33 timings.
+The current M33 code already uses `SXTB`, `SBFX` and arithmetic shifts to unpack deltas, seven `SMULWB/SMULWT` instructions for the three interpolation products and four route products, and `SSAT #20` for clipping. [The helper definitions](../pcm/src/pcm_helpers.rs) show the scaling. Keep the per-tap rounding and saturation. A dual halfword dot product would combine terms too early. The filter has five ordinary multiplies and the two gain stages another four. Inspect multiply/shift dependencies and independent loads before hand scheduling them. The transcript's Hazard3 cycle rules do not establish M33 timings.
 
 ### Eliminate repeated setup and reduction work
 

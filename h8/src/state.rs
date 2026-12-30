@@ -69,55 +69,6 @@ impl CpuState {
         cycles: 0,
     };
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PcmState {
-    pub ram1: [[u32; 8]; 32],
-    pub ram2: [[u16; 16]; 32],
-    pub select_channel: u32,
-    pub voice_mask: u32,
-    pub voice_mask_pending: u32,
-    pub voice_mask_updating: u32,
-    pub write_latch: u32,
-    pub wave_read_address: u32,
-    pub wave_byte_latch: u8,
-    pub read_latch: u32,
-    pub config_reg_3c: u8,
-    pub config_reg_3d: u8,
-    pub irq_channel: u32,
-    pub irq_assert: u32,
-    pub nfs: u32,
-    pub tv_counter: u32,
-    pub cycles: u64,
-    pub eram: [u16; 16384],
-    pub accum_l: i32,
-    pub accum_r: i32,
-    pub rcsum: [i32; 2],
-}
-impl PcmState {
-    pub const ZERO: Self = Self {
-        ram1: [[0; 8]; 32],
-        ram2: [[0; 16]; 32],
-        select_channel: 0,
-        voice_mask: 0,
-        voice_mask_pending: 0,
-        voice_mask_updating: 0,
-        write_latch: 0,
-        wave_read_address: 0,
-        wave_byte_latch: 0,
-        read_latch: 0,
-        config_reg_3c: 0,
-        config_reg_3d: 0,
-        irq_channel: 0,
-        irq_assert: 0,
-        nfs: 0,
-        tv_counter: 0,
-        cycles: 0,
-        eram: [0; 16384],
-        accum_l: 0,
-        accum_r: 0,
-        rcsum: [0; 2],
-    };
-}
 #[derive(Clone, Copy)]
 pub struct LcdState {
     pub LCD_DL: u32,
@@ -159,8 +110,8 @@ impl LcdState {
 // load/store range on Thumb-2. The default Rust layout can put the large
 // arrays first, requiring synthesized addresses on every instruction.
 #[repr(C)]
-pub struct Emulator<'a> {
-    pub(crate) pcm_link: Option<&'a mut dyn crate::pcm_link::PcmLink>,
+pub struct H8<'a> {
+    pub(crate) pcm_link: Option<&'a mut dyn jv880_bus::PcmLink>,
     #[cfg(feature = "trace")]
     pub(crate) trace_fetches: u8,
     #[cfg(feature = "trace")]
@@ -168,11 +119,8 @@ pub struct Emulator<'a> {
     pub mcu: CpuState,
     pub rom1: &'a [u8],
     pub rom2: &'a [u8],
-    pub waves: &'a [u8],
     pub frames: u64,
-    /// Most recent chip step, two packed signed 16-bit stereo frames.
-    pub output: [u32; 2],
-    pub checksum: u32,
+    pub(crate) pcm_cycles: u64,
     pub traps: u32,
     pub unknown_accesses: u32,
     pub mcu_button_pressed: u32,
@@ -225,8 +173,6 @@ pub struct Emulator<'a> {
     pub timer1_ociea: bool,
     pub timer2_ociea: bool,
 
-    pub(crate) live: crate::pcm::LiveVoices,
-    pub pcm: PcmState,
     pub lcd: LcdState,
     pub ram: [u8; 1024],
     pub sram: [u8; 32768],
@@ -234,8 +180,8 @@ pub struct Emulator<'a> {
     pub cardram: [u8; 32768],
     pub uart_buffer: [u8; 8192],
 }
-impl<'a> Emulator<'a> {
-    pub const fn new(rom1: &'a [u8], rom2: &'a [u8], waves: &'a [u8]) -> Self {
+impl<'a> H8<'a> {
+    pub const fn new(rom1: &'a [u8], rom2: &'a [u8]) -> Self {
         Self {
             pcm_link: None,
             #[cfg(feature = "trace")]
@@ -244,16 +190,12 @@ impl<'a> Emulator<'a> {
             trace_io: false,
             mcu: CpuState::ZERO,
 
-            live: crate::pcm::LiveVoices::EMPTY,
-            pcm: PcmState::ZERO,
             lcd: LcdState::ZERO,
             rom1,
             rom2,
-            waves,
             frames: 0,
 
-            output: [0; 2],
-            checksum: 0,
+            pcm_cycles: 0,
             traps: 0,
             unknown_accesses: 0,
             mcu_button_pressed: 0,
@@ -314,10 +256,9 @@ impl<'a> Emulator<'a> {
     }
     pub fn clear_state(&mut self) {
         self.mcu = CpuState::ZERO;
-        self.PCM_Reset();
+        self.pcm_cycles = 0;
         self.lcd = LcdState::ZERO;
         self.frames = 0;
-        self.checksum = 0;
         self.traps = 0;
         self.unknown_accesses = 0;
         self.mcu_button_pressed = 0;

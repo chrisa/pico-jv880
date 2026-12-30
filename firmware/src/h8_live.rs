@@ -22,10 +22,11 @@ mod assets {
 
 use assets::*;
 use embassy_rp::pac;
-use jv880_core::{pcm_link::Command, Emulator};
+use jv880_bus::Command;
+use jv880_h8::H8;
 use rtt_target::{rprintln, rtt_init_print};
 
-static mut EMULATOR: Emulator<'static> = Emulator::new(ROM1, ROM2, &[0]);
+static mut EMULATOR: H8<'static> = H8::new(ROM1, ROM2);
 static mut LINK: core::mem::MaybeUninit<Controller> = core::mem::MaybeUninit::uninit();
 
 fn now() -> u32 {
@@ -100,15 +101,14 @@ fn run(controller: Controller, mut port: h8_panel::Port) -> ! {
     }
 }
 
-fn active_slots(em: &mut Emulator<'_>) -> u8 {
+fn active_slots(em: &mut H8<'_>) -> u8 {
     // The first checksum request latches the timing and audio report.
-    em.remote_pcm_command(Command::ChecksumByte(0));
+    em.pcm_command(Command::ChecksumByte(0));
 
     {
         let mut field = |n| {
             u32::from_le_bytes(core::array::from_fn(|i| {
-                em.remote_pcm_command(Command::TimingByte(n + i as u8))
-                    .unwrap()
+                em.pcm_command(Command::TimingByte(n + i as u8))
             }))
         };
         rprintln!(
@@ -120,7 +120,7 @@ fn active_slots(em: &mut Emulator<'_>) -> u8 {
             field(40)
         );
     }
-    em.remote_pcm_command(Command::TimingByte(28)).unwrap()
+    em.pcm_command(Command::TimingByte(28))
 }
 
 #[panic_handler]

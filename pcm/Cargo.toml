@@ -1,9 +1,11 @@
 [package]
-name = "jv880-core"
+name = "jv880-pcm"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dependencies]
+jv880-bus = { path = "../bus" }
+
 [features]
 pcm-profile = []
-trace = []

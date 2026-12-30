@@ -9,7 +9,7 @@ use embassy_rp::{
     peripherals::CORE1,
     Peri,
 };
-use jv880_core::PcmVoiceBatch;
+use jv880_pcm::PcmVoiceBatch;
 
 #[link_section = ".core1_stack"]
 static mut STACK: MaybeUninit<Stack<4096>> = MaybeUninit::uninit();
@@ -28,7 +28,7 @@ pub fn render(first: PcmVoiceBatch<'_>, second: PcmVoiceBatch<'_>) {
     WORK.store(ptr::addr_of_mut!(job).cast(), Ordering::Release);
     first.render();
     #[cfg(feature = "pcm-profile")]
-    jv880_core::pcm_trace_stage(0, 4);
+    jv880_pcm::pcm_trace_stage(0, 4);
     while !WORK.load(Ordering::Acquire).is_null() {
         spin_loop();
     }
@@ -49,6 +49,6 @@ fn worker() -> ! {
         job.take().unwrap().render();
         WORK.store(ptr::null_mut(), Ordering::Release);
         #[cfg(feature = "pcm-profile")]
-        jv880_core::pcm_trace_stage(1, 0);
+        jv880_pcm::pcm_trace_stage(1, 0);
     }
 }

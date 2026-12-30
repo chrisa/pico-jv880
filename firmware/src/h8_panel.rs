@@ -7,7 +7,7 @@ use embassy_rp::{
     Peri,
 };
 use heapless::spsc::{Consumer, Producer};
-use jv880_core::{state::LcdState, Emulator};
+use jv880_h8::{state::LcdState, H8};
 
 pub struct Port {
     pub wheel: u32,
@@ -16,7 +16,7 @@ pub struct Port {
 }
 
 impl Port {
-    pub fn run(&mut self, em: &mut Emulator<'_>, frames: u32) {
+    pub fn run(&mut self, em: &mut H8<'_>, frames: u32) {
         // Poll the input queue every 250 us. The emulated UART still
         // controls when a byte is visible to the H8 firmware.
         assert_eq!(frames % 16, 0);
@@ -199,7 +199,7 @@ impl Display {
 // Core 0 samples the panel. Each atomic is an independent snapshot.
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embassy_rp::gpio::Input;
-use jv880_core::constants::*;
+use jv880_h8::constants::*;
 
 static BUTTONS: AtomicU32 = AtomicU32::new(0);
 static WHEEL: AtomicU32 = AtomicU32::new(0);

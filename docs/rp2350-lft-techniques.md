@@ -364,9 +364,9 @@ Making core 1 busier can recover scheduling losses, but it does not remove the a
 
 | Component | Local implementation | Why it matters |
 |---|---|---|
-| Tone rendering and effects | [core/src/pcm.rs](../core/src/pcm.rs) | Phase/address generation, delta reconstruction, envelopes, filter, routing, effects and ordered reduction. |
-| Arithmetic primitives | [core/src/pcm_helpers.rs](../core/src/pcm_helpers.rs) | Fixed-point behavior and the current M33 DSP operations. |
-| Waveform windows | [core/src/wave_window.rs](../core/src/wave_window.rs) | Per-tone scale/delta blocks and packed delta reads. |
+| Tone rendering and effects | [pcm/src/pcm.rs](../pcm/src/pcm.rs) | Phase/address generation, delta reconstruction, envelopes, filter, routing, effects and ordered reduction. |
+| Arithmetic primitives | [pcm/src/pcm_helpers.rs](../pcm/src/pcm_helpers.rs) | Fixed-point behavior and the current M33 DSP operations. |
+| Waveform windows | [pcm/src/wave_window.rs](../pcm/src/wave_window.rs) | Per-tone scale/delta blocks and packed delta reads. |
 | Multicore dispatch | [firmware/src/pcm_dual.rs](../firmware/src/pcm_dual.rs) | Shared job publication and the join. |
 | Audio pacing | [firmware/src/i2s.rs](../firmware/src/i2s.rs) | PIO FIFO target, stall observations and packed output. |
 | Benchmark and traces | [bench/picoem](../bench/picoem/) | Repeatable captured workload, phase timeline and emulator fixes. |

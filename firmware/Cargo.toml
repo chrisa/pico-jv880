@@ -5,7 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
-jv880-core = { path = "../core" }
+jv880-h8 = { path = "../h8" }
+jv880-pcm = { path = "../pcm" }
+jv880-bus = { path = "../bus" }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 embassy-rp = { version = "0.10", features = ["critical-section-impl", "unstable-pac", "time-driver", "rp235xa"] }
@@ -16,13 +18,14 @@ heapless = "0.9"
 default = ["h8"]
 h8 = []
 pcm = ["cortex-m-rt/set-msplim"]
-pcm-picoem = ["pcm"]
-pcm-profile = ["jv880-core/pcm-profile"]
+pcm-picoem = ["pcm", "dep:jv880-h8", "dep:jv880-pcm"]
+pcm-profile = ["jv880-pcm/pcm-profile"]
 flash-programmer = []
 pcm-programmer = []
 
 [build-dependencies]
-jv880-core = { path = "../core" }
+jv880-h8 = { path = "../h8", optional = true }
+jv880-pcm = { path = "../pcm", optional = true }
 
 [[bin]]
 

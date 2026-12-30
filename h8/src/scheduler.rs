@@ -1,5 +1,5 @@
 //! Advance between peripheral events without changing instruction boundaries.
-use crate::{constants::*, Emulator};
+use crate::{constants::*, H8};
 
 // TIMER_Clock compares the old counter, then adds six or resets it. Return
 // the number of increments that cannot match. A zero compare with its flag
@@ -14,14 +14,14 @@ fn quiet_ticks(counter: u16, compare: u16, flag: bool, irq: bool) -> u32 {
         .div_ceil(6)
 }
 
-impl Emulator<'_> {
+impl H8<'_> {
     fn quiet_slices(&self, cpi: u32) -> u16 {
         // Single-step the short intervals with the 8-bit timer enabled.
         if self.timer8_enabled {
             return 0;
         }
         // Both ADC completion and PCM update use strict '>' cycle tests.
-        let mut until = self.pcm.cycles;
+        let mut until = self.pcm_cycles;
         if self.dev_register[DEV_ADCSR as usize] & 32 != 0 {
             until = until.min(self.analog_end_time);
         }

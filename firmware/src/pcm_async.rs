@@ -8,10 +8,8 @@ use embassy_rp::{
     peripherals::{DMA_CH0, DMA_CH1, PIN_20, PIN_21},
     Peri,
 };
-use jv880_core::{
-    pcm_link::{serve, Command, Reply, TimedPacket, PACKET_WORDS},
-    Emulator,
-};
+use jv880_bus::{Command, Reply, TimedPacket, PACKET_WORDS};
+use jv880_pcm::{serve, Pcm};
 use rtt_target::rprintln;
 
 const QUEUE_LEN: usize = 128;
@@ -46,7 +44,7 @@ fn reached(current: u32, deadline: u32) -> bool {
     current.wrapping_sub(deadline) as i32 >= 0
 }
 
-fn run_command(em: &mut Emulator<'_>, slots: &mut usize, command: Command) -> Reply {
+fn run_command(em: &mut Pcm<'_>, slots: &mut usize, command: Command) -> Reply {
     serve(em, slots, command, |em, target, slots| {
         em.pcm_update_live(target, slots, crate::pcm_dual::render);
     })
@@ -97,7 +95,7 @@ fn reply(data: u8, read_latch: u32, ready: &mut Output<'_>) -> SpiState {
 }
 
 pub fn server(
-    em: &mut Emulator<'_>,
+    em: &mut Pcm<'_>,
     mut audio: crate::i2s::Audio,
     irq: Peri<'static, PIN_20>,
     ready: Peri<'static, PIN_21>,
@@ -145,7 +143,7 @@ pub fn server(
 
         // Commit queued writes in bus order before the next render boundary.
         // If H8 missed that boundary, apply the write at the next opportunity.
-        while queued != 0 && reached(em.pcm.cycles as u32, queue[head].cycle) {
+        while queued != 0 && reached(em.state.cycles as u32, queue[head].cycle) {
             run_command(em, &mut slots, queue[head].command);
             head = (head + 1) % QUEUE_LEN;
             queued -= 1;
@@ -165,7 +163,7 @@ pub fn server(
                     audio.start();
                     playing = true;
                     irq.set_low();
-                    state = reply(0, em.pcm.read_latch, &mut ready);
+                    state = reply(0, em.state.read_latch, &mut ready);
                 }
                 Command::Write(..) if queued + packet.len() <= QUEUE_LEN => {
                     for index in 0..packet.len() {
@@ -176,7 +174,7 @@ pub fn server(
                             timing.max_write_late_cycles =
                                 timing.max_write_late_cycles.max(last.wrapping_sub(cycle));
                         }
-                        if queued == 0 && reached(em.pcm.cycles as u32, cycle) {
+                        if queued == 0 && reached(em.state.cycles as u32, cycle) {
                             run_command(em, &mut slots, command);
                         } else {
                             queue[(head + queued) % QUEUE_LEN] = Event { command, cycle };
@@ -184,10 +182,10 @@ pub fn server(
                             timing.queue_peak = timing.queue_peak.max(queued);
                         }
                     }
-                    state = reply(0, em.pcm.read_latch, &mut ready);
+                    state = reply(0, em.state.read_latch, &mut ready);
                 }
                 Command::Write(..) => {} // Backpressure only the H8 when full.
-                command if queued == 0 && reached(em.pcm.cycles as u32, cycle) => {
+                command if queued == 0 && reached(em.state.cycles as u32, cycle) => {
                     let data = match command {
                         Command::ClearTiming => {
                             audio.clear_stats();
@@ -205,7 +203,7 @@ pub fn server(
                                     timing.backlogged_steps,
                                     timing.max_backlog_frames,
                                     timing.queue_peak as u32,
-                                    jv880_core::workload::active_masked_voices(
+                                    jv880_pcm::workload::active_masked_voices(
                                         em,
                                         em.live_voice_mask(),
                                     ),
@@ -227,15 +225,11 @@ pub fn server(
                         }
                         _ => run_command(em, &mut slots, command).data,
                     };
-                    irq.set_level(if em.ga_int[5] != 0 {
-                        Level::High
-                    } else {
-                        Level::Low
-                    });
+                    irq.set_level(if em.irq() { Level::High } else { Level::Low });
                     let extra = if command == Command::ChecksumByte(0) {
-                        em.pcm.cycles as u32
+                        em.state.cycles as u32
                     } else {
-                        em.pcm.read_latch
+                        em.state.read_latch
                     };
                     state = reply(data, extra, &mut ready);
                     if command == Command::ChecksumByte(3) {
@@ -255,7 +249,7 @@ pub fn server(
         // frame before servicing the next SPI transaction. Recheck commands
         // between catch-up steps so reads see the correct chip boundary.
         if playing && audio.frames_due() != 0 {
-            last_render = Some(em.pcm.cycles as u32);
+            last_render = Some(em.state.cycles as u32);
             let result = run_command(em, &mut slots, Command::Step);
             audio.submit(em.output);
             irq.set_level(if result.irq { Level::High } else { Level::Low });

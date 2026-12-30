@@ -33,9 +33,8 @@
  */
 // PCM implementation also includes the 2026 refactoring by Gene J.B. (Sterr1).
 // Initial translation from the local C++ core; see tools/port_core.py.
-use crate::pcm_helpers::*;
 use crate::{constants::*, state::*};
-impl Emulator<'_> {
+impl H8<'_> {
     #[inline]
     pub fn MCU_SUB_Common(
         &mut self,
@@ -1516,7 +1515,7 @@ impl Emulator<'_> {
         }
     }
 }
-impl Emulator<'_> {
+impl H8<'_> {
     // ROM instruction bytes directly index the handler table. Keeping
     // handlers out of the main event loop reduces its register pressure.
     const OPERAND_DISPATCH: [fn(&mut Self, u8); 256] = {
@@ -1567,7 +1566,7 @@ impl Emulator<'_> {
         Self::OPERAND_DISPATCH[ix](self, operand);
     }
 }
-impl Emulator<'_> {
+impl H8<'_> {
     pub(crate) fn dispatch_opcode(&mut self, ix: usize, a0: u8, a1: u8) {
         match ix {
             0 => self.MCU_Opcode_MOVG_Immediate(a0, a1),

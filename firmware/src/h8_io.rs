@@ -17,12 +17,10 @@ use embassy_rp::{
     },
 };
 use heapless::spsc::{Consumer, Producer, Queue};
-use jv880_core::{
-    pcm_link::{
-        captures_read_latch, read_latch_byte, Command, PcmLink, Reply, TimedPacket, PACKET_ACCESSES,
-    },
-    state::LcdState,
+use jv880_bus::{
+    captures_read_latch, read_latch_byte, Command, PcmLink, Reply, TimedPacket, PACKET_ACCESSES,
 };
+use jv880_h8::state::LcdState;
 use rtt_target::rprintln;
 
 type Request = (Command, u32);
@@ -131,7 +129,7 @@ fn transfer(ready: &Input<'_>, panel: &mut Panel, packet: &TimedPacket) -> Respo
         panel.poll_midi();
         assert!(now().wrapping_sub(start) < 1_000_000, "PCM READY stuck low");
     }
-    dma(&packet.words, &mut [0; jv880_core::pcm_link::PACKET_WORDS]);
+    dma(&packet.words, &mut [0; jv880_bus::PACKET_WORDS]);
     while ready.is_high() {
         panel.poll_midi();
         assert!(

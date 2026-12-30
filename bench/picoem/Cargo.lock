@@ -57,8 +57,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "jv880-core"
+name = "jv880-bus"
 version = "0.1.0"
+
+[[package]]
+name = "jv880-h8"
+version = "0.1.0"
+dependencies = [
+ "jv880-bus",
+]
+
+[[package]]
+name = "jv880-pcm"
+version = "0.1.0"
+dependencies = [
+ "jv880-bus",
+]
 
 [[package]]
 name = "libc"
@@ -70,7 +84,8 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 name = "pcm-picoem"
 version = "0.1.0"
 dependencies = [
- "jv880-core",
+ "jv880-h8",
+ "jv880-pcm",
  "rp2350-emu",
 ]
 

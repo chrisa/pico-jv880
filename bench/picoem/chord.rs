@@ -1,4 +1,5 @@
-use jv880_core::{state::PcmState, workload::active_masked_voices, Emulator};
+use jv880_h8::H8;
+use jv880_pcm::{workload::active_masked_voices, LocalPcm, PcmState};
 use std::{fs, path::Path};
 
 pub fn notes() -> usize {
@@ -14,7 +15,9 @@ pub fn chord(roms: &Path, waves: &[u8]) -> PcmState {
     let read = |name| fs::read(roms.join(name)).unwrap();
     let rom1 = read("jv880_rom1.bin");
     let rom2 = read("jv880_rom2.bin");
-    let mut em = Emulator::new(&rom1, &rom2, waves);
+    let mut bus = LocalPcm::new(waves);
+    let mut em = H8::new(&rom1, &rom2);
+    em.attach_pcm_link(&mut bus);
     em.reset(&read("jv880_nvram.bin"));
     em.run_frames(128_000, 12);
     assert!(em.midi_ready);
@@ -39,6 +42,7 @@ pub fn chord(roms: &Path, waves: &[u8]) -> PcmState {
         em.run_frames(8192, 12);
     }
     assert_eq!(em.traps, 0);
-    assert_eq!(active_masked_voices(&em, !0), count as u32 * 4);
-    em.pcm
+    drop(em);
+    assert_eq!(active_masked_voices(&bus.pcm, !0), count as u32 * 4);
+    bus.pcm.state
 }

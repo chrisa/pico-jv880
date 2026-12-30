@@ -34,7 +34,7 @@
 // PCM implementation also includes the 2026 refactoring by Gene J.B. (Sterr1).
 // Initial translation from the local C++ core; see tools/port_core.py.
 use crate::pcm_helpers::*;
-use crate::{constants::*, state::*};
+use crate::{constants::*, state::*, Pcm};
 
 pub(crate) struct LiveVoices {
     windows: [crate::wave_window::WaveWindow; 28],
@@ -73,26 +73,7 @@ impl LiveVoices {
     }
 }
 
-impl Emulator<'_> {
-    #[inline]
-    pub(crate) fn pcm_bus_read(&mut self, address: u8) -> u8 {
-        if let Some(data) = self.remote_pcm_command(crate::pcm_link::Command::Read(address)) {
-            return data;
-        }
-        self.PCM_Read(address.into())
-    }
-
-    #[inline]
-    pub(crate) fn pcm_bus_write(&mut self, address: u8, data: u8) {
-        if self
-            .remote_pcm_command(crate::pcm_link::Command::Write(address, data))
-            .is_some()
-        {
-            return;
-        }
-        self.PCM_Write(address.into(), data);
-    }
-
+impl Pcm<'_> {
     #[inline]
     pub fn PCM_Write(&mut self, mut address: u32, mut data: u8) {
         address = (address & (63i32 as u32));
@@ -100,8 +81,8 @@ impl Emulator<'_> {
         // when programming a new tone. Subsequent envelope writes (0x19)
         // continue throughout release and must not revive a stolen tone.
 
-        if address == 0x1f && data & 0x20 == 0 && self.pcm.select_channel < 28 {
-            let slot = self.pcm.select_channel as usize;
+        if address == 0x1f && data & 0x20 == 0 && self.state.select_channel < 28 {
+            let slot = self.state.select_channel as usize;
             self.live.started[slot] = self.frames as u32;
             self.live.stolen &= !(1 << slot);
         }
@@ -109,61 +90,62 @@ impl Emulator<'_> {
             'switch13: {
                 match (address & (3i32 as u32)) {
                     v if v == (0i32 as u32) => {
-                        self.pcm.voice_mask_pending =
-                            (self.pcm.voice_mask_pending & (!251658240i32 as u32));
-                        self.pcm.voice_mask_pending = (self.pcm.voice_mask_pending
+                        self.state.voice_mask_pending =
+                            (self.state.voice_mask_pending & (!251658240i32 as u32));
+                        self.state.voice_mask_pending = (self.state.voice_mask_pending
                             | (((data as i32) & 15i32).wrapping_shl(24i32 as u32) as u32));
                         break 'switch13;
                     }
                     v if v == (1i32 as u32) => {
-                        self.pcm.voice_mask_pending =
-                            (self.pcm.voice_mask_pending & (!16711680i32 as u32));
-                        self.pcm.voice_mask_pending = (self.pcm.voice_mask_pending
+                        self.state.voice_mask_pending =
+                            (self.state.voice_mask_pending & (!16711680i32 as u32));
+                        self.state.voice_mask_pending = (self.state.voice_mask_pending
                             | (((data as i32) & 255i32).wrapping_shl(16i32 as u32) as u32));
                         break 'switch13;
                     }
                     v if v == (2i32 as u32) => {
-                        self.pcm.voice_mask_pending =
-                            (self.pcm.voice_mask_pending & (!65280i32 as u32));
-                        self.pcm.voice_mask_pending = (self.pcm.voice_mask_pending
+                        self.state.voice_mask_pending =
+                            (self.state.voice_mask_pending & (!65280i32 as u32));
+                        self.state.voice_mask_pending = (self.state.voice_mask_pending
                             | (((data as i32) & 255i32).wrapping_shl(8i32 as u32) as u32));
                         break 'switch13;
                     }
                     v if v == (3i32 as u32) => {
-                        self.pcm.voice_mask_pending =
-                            (self.pcm.voice_mask_pending & (!255i32 as u32));
-                        self.pcm.voice_mask_pending = (self.pcm.voice_mask_pending
+                        self.state.voice_mask_pending =
+                            (self.state.voice_mask_pending & (!255i32 as u32));
+                        self.state.voice_mask_pending = (self.state.voice_mask_pending
                             | (((data as i32) & 255i32).wrapping_shl(0i32 as u32) as u32));
                         break 'switch13;
                     }
                     _ => {}
                 }
             }
-            self.pcm.voice_mask_updating = (1i32 as u32);
+            self.state.voice_mask_updating = (1i32 as u32);
         } else {
             if ((address >= (32i32 as u32)) && (address < (36i32 as u32))) {
                 'switch14: {
                     match (address & (3i32 as u32)) {
                         v if v == (1i32 as u32) => {
-                            self.pcm.wave_read_address =
-                                (self.pcm.wave_read_address & (!16711680i32 as u32));
-                            self.pcm.wave_read_address = (self.pcm.wave_read_address
+                            self.state.wave_read_address =
+                                (self.state.wave_read_address & (!16711680i32 as u32));
+                            self.state.wave_read_address = (self.state.wave_read_address
                                 | (((data as i32) & 255i32).wrapping_shl(16i32 as u32) as u32));
                             break 'switch14;
                         }
                         v if v == (2i32 as u32) => {
-                            self.pcm.wave_read_address =
-                                (self.pcm.wave_read_address & (!65280i32 as u32));
-                            self.pcm.wave_read_address = (self.pcm.wave_read_address
+                            self.state.wave_read_address =
+                                (self.state.wave_read_address & (!65280i32 as u32));
+                            self.state.wave_read_address = (self.state.wave_read_address
                                 | (((data as i32) & 255i32).wrapping_shl(8i32 as u32) as u32));
                             break 'switch14;
                         }
                         v if v == (3i32 as u32) => {
-                            self.pcm.wave_read_address =
-                                (self.pcm.wave_read_address & (!255i32 as u32));
-                            self.pcm.wave_read_address = (self.pcm.wave_read_address
+                            self.state.wave_read_address =
+                                (self.state.wave_read_address & (!255i32 as u32));
+                            self.state.wave_read_address = (self.state.wave_read_address
                                 | (((data as i32) & 255i32).wrapping_shl(0i32 as u32) as u32));
-                            self.pcm.wave_byte_latch = self.PCM_ReadROM(self.pcm.wave_read_address);
+                            self.state.wave_byte_latch =
+                                self.PCM_ReadROM(self.state.wave_read_address);
                             break 'switch14;
                         }
                         _ => {}
@@ -171,13 +153,13 @@ impl Emulator<'_> {
                 }
             } else {
                 if (address == (60i32 as u32)) {
-                    self.pcm.config_reg_3c = data;
+                    self.state.config_reg_3c = data;
                 } else {
                     if (address == (61i32 as u32)) {
-                        self.pcm.config_reg_3d = data;
+                        self.state.config_reg_3d = data;
                     } else {
                         if (address == (62i32 as u32)) {
-                            self.pcm.select_channel = (((data as i32) & 31i32) as u32);
+                            self.state.select_channel = (((data as i32) & 31i32) as u32);
                         } else {
                             if (((address >= (4i32 as u32)) && (address < (16i32 as u32)))
                                 || ((address >= (36i32 as u32)) && (address < (48i32 as u32))))
@@ -185,27 +167,27 @@ impl Emulator<'_> {
                                 'switch15: {
                                     match (address & (3i32 as u32)) {
                                         v if v == (1i32 as u32) => {
-                                            self.pcm.write_latch =
-                                                (self.pcm.write_latch & (!983040i32 as u32));
-                                            self.pcm.write_latch = (self.pcm.write_latch
+                                            self.state.write_latch =
+                                                (self.state.write_latch & (!983040i32 as u32));
+                                            self.state.write_latch = (self.state.write_latch
                                                 | (((data as i32) & 15i32)
                                                     .wrapping_shl(16i32 as u32)
                                                     as u32));
                                             break 'switch15;
                                         }
                                         v if v == (2i32 as u32) => {
-                                            self.pcm.write_latch =
-                                                (self.pcm.write_latch & (!65280i32 as u32));
-                                            self.pcm.write_latch = (self.pcm.write_latch
+                                            self.state.write_latch =
+                                                (self.state.write_latch & (!65280i32 as u32));
+                                            self.state.write_latch = (self.state.write_latch
                                                 | (((data as i32) & 255i32)
                                                     .wrapping_shl(8i32 as u32)
                                                     as u32));
                                             break 'switch15;
                                         }
                                         v if v == (3i32 as u32) => {
-                                            self.pcm.write_latch =
-                                                (self.pcm.write_latch & (!255i32 as u32));
-                                            self.pcm.write_latch = (self.pcm.write_latch
+                                            self.state.write_latch =
+                                                (self.state.write_latch & (!255i32 as u32));
+                                            self.state.write_latch = (self.state.write_latch
                                                 | (((data as i32) & 255i32)
                                                     .wrapping_shl(0i32 as u32)
                                                     as u32));
@@ -226,8 +208,8 @@ impl Emulator<'_> {
                                         ix = (ix | 2i32);
                                     }
                                     ();
-                                    self.pcm.ram1[self.pcm.select_channel as usize][ix as usize] =
-                                        self.pcm.write_latch;
+                                    self.state.ram1[self.state.select_channel as usize]
+                                        [ix as usize] = self.state.write_latch;
                                     ();
                                 }
                             } else {
@@ -237,18 +219,18 @@ impl Emulator<'_> {
                                     'switch16: {
                                         match (address & (1i32 as u32)) {
                                             v if v == (0i32 as u32) => {
-                                                self.pcm.write_latch =
-                                                    (self.pcm.write_latch & (!65280i32 as u32));
-                                                self.pcm.write_latch = (self.pcm.write_latch
+                                                self.state.write_latch =
+                                                    (self.state.write_latch & (!65280i32 as u32));
+                                                self.state.write_latch = (self.state.write_latch
                                                     | (((data as i32) & 255i32)
                                                         .wrapping_shl(8i32 as u32)
                                                         as u32));
                                                 break 'switch16;
                                             }
                                             v if v == (1i32 as u32) => {
-                                                self.pcm.write_latch =
-                                                    (self.pcm.write_latch & (!255i32 as u32));
-                                                self.pcm.write_latch = (self.pcm.write_latch
+                                                self.state.write_latch =
+                                                    (self.state.write_latch & (!255i32 as u32));
+                                                self.state.write_latch = (self.state.write_latch
                                                     | (((data as i32) & 255i32)
                                                         .wrapping_shl(0i32 as u32)
                                                         as u32));
@@ -264,9 +246,9 @@ impl Emulator<'_> {
                                         if ((address & (32i32 as u32)) != 0) {
                                             ix = (ix | 8i32);
                                         }
-                                        let slot = self.pcm.select_channel as usize;
-                                        let value = self.pcm.write_latch as u16;
-                                        self.pcm.ram2[slot][ix as usize] = value;
+                                        let slot = self.state.select_channel as usize;
+                                        let value = self.state.write_latch as u16;
+                                        self.state.ram2[slot][ix as usize] = value;
                                         // Pitch, pan and sends commit on the low byte.
 
                                         if ix == 0 {
@@ -288,27 +270,26 @@ impl Emulator<'_> {
     pub fn PCM_Read(&mut self, mut address: u32) -> u8 {
         address = (address & (63i32 as u32));
         if (address < (4i32 as u32)) {
-            if (self.pcm.voice_mask_updating != 0) {
-                self.pcm.voice_mask = self.pcm.voice_mask_pending;
+            if (self.state.voice_mask_updating != 0) {
+                self.state.voice_mask = self.state.voice_mask_pending;
             }
-            self.pcm.voice_mask_updating = (0i32 as u32);
+            self.state.voice_mask_updating = (0i32 as u32);
         } else {
             if ((address == (60i32 as u32)) || (address == (62i32 as u32))) {
                 ();
                 let mut status: u8 = (0i32 as u8);
-                if ((address == (62i32 as u32)) && (self.pcm.irq_assert != 0)) {
-                    self.pcm.irq_assert = (0i32 as u32);
-                    self.MCU_GA_SetGAInt(5i32, 0i32);
+                if ((address == (62i32 as u32)) && (self.state.irq_assert != 0)) {
+                    self.state.irq_assert = (0i32 as u32);
                 }
-                status = (((status as u32) | self.pcm.irq_channel) as u8);
-                if (self.pcm.voice_mask_updating != 0) {
+                status = (((status as u32) | self.state.irq_channel) as u8);
+                if (self.state.voice_mask_updating != 0) {
                     status = (((status as i32) | 32i32) as u8);
                 }
                 ();
                 return status;
             } else {
                 if (address == (63i32 as u32)) {
-                    return self.pcm.wave_byte_latch;
+                    return self.state.wave_byte_latch;
                 } else {
                     if (((address >= (4i32 as u32)) && (address < (16i32 as u32)))
                         || ((address >= (36i32 as u32)) && (address < (48i32 as u32))))
@@ -324,8 +305,8 @@ impl Emulator<'_> {
                             if ((address & (4i32 as u32)) == (0i32 as u32)) {
                                 ix = (ix | 2i32);
                             }
-                            self.pcm.read_latch =
-                                self.pcm.ram1[self.pcm.select_channel as usize][ix as usize];
+                            self.state.read_latch =
+                                self.state.ram1[self.state.select_channel as usize][ix as usize];
                         }
                     } else {
                         if (((address >= (16i32 as u32)) && (address < (32i32 as u32)))
@@ -338,28 +319,28 @@ impl Emulator<'_> {
                                 if ((address & (32i32 as u32)) != 0) {
                                     ix = (ix | 8i32);
                                 }
-                                self.pcm.read_latch =
-                                    (self.pcm.ram2[self.pcm.select_channel as usize][ix as usize]
-                                        as u32);
+                                self.state.read_latch =
+                                    (self.state.ram2[self.state.select_channel as usize]
+                                        [ix as usize] as u32);
                             }
                         } else {
                             if ((address >= (57i32 as u32)) && (address <= (59i32 as u32))) {
                                 'switch17: {
                                     match (address & (3i32 as u32)) {
                                         v if v == (1i32 as u32) => {
-                                            return ((((self.pcm.read_latch)
+                                            return ((((self.state.read_latch)
                                                 .wrapping_shr(16i32 as u32))
                                                 & (15i32 as u32))
                                                 as u8);
                                         }
                                         v if v == (2i32 as u32) => {
-                                            return ((((self.pcm.read_latch)
+                                            return ((((self.state.read_latch)
                                                 .wrapping_shr(8i32 as u32))
                                                 & (255i32 as u32))
                                                 as u8);
                                         }
                                         v if v == (3i32 as u32) => {
-                                            return ((((self.pcm.read_latch)
+                                            return ((((self.state.read_latch)
                                                 .wrapping_shr(0i32 as u32))
                                                 & (255i32 as u32))
                                                 as u8);
@@ -377,7 +358,7 @@ impl Emulator<'_> {
     }
     #[inline]
     pub fn PCM_Reset(&mut self) {
-        self.pcm = PcmState::ZERO;
+        self.state = PcmState::ZERO;
 
         {
             self.live = LiveVoices::EMPTY;
@@ -385,11 +366,11 @@ impl Emulator<'_> {
     }
     #[inline]
     pub fn eram_unpack(&mut self, addr: i32, kind: i32) -> i32 {
-        eram_unpack(&mut self.pcm.eram, addr, kind)
+        eram_unpack(&mut self.state.eram, addr, kind)
     }
     #[inline]
     pub fn eram_pack(&mut self, addr: i32, val: i32) {
-        eram_pack(&mut self.pcm.eram, addr, val)
+        eram_pack(&mut self.state.eram, addr, val)
     }
     #[inline]
     pub fn PCM_Update(&mut self, cycles_target: u64) {
@@ -418,7 +399,7 @@ impl Emulator<'_> {
     fn select_live_voices(&mut self, budget: usize) -> u32 {
         let mut wanted = 0u32;
         let mut tails = 0u32;
-        for (index, row) in self.pcm.ram2[..28].iter().enumerate() {
+        for (index, row) in self.state.ram2[..28].iter().enumerate() {
             if row[4] >> 8 != 0 {
                 wanted |= 1 << index;
             } else if row[10] & 0x7fff != 0 {
@@ -446,7 +427,7 @@ impl Emulator<'_> {
             mask &= !(1 << victim);
             // Firmware polls this level before reusing a hardware row.
             // A frozen, nonzero envelope can make it wait for a timeout.
-            self.pcm.ram2[victim][10] = 0;
+            self.state.ram2[victim][10] = 0;
         }
         self.live.selected = mask;
         mask
@@ -485,11 +466,11 @@ impl Emulator<'_> {
         const WRITE_MASK: i32 = 3;
         const CYCLES_PER_SAMPLE: u64 = 625;
         const BLOCK_SIZE: u64 = 32;
-        let voice_active_all = (self.pcm.voice_mask & self.pcm.voice_mask_pending) as i32;
-        while self.pcm.cycles < cycles_target {
+        let voice_active_all = (self.state.voice_mask & self.state.voice_mask_pending) as i32;
+        while self.state.cycles < cycles_target {
             // The single-core caller normally only needs one step. Bound
             // catch-up before dividing so the M33 can use 32-bit arithmetic.
-            let cycles_left = cycles_target - self.pcm.cycles;
+            let cycles_left = cycles_target - self.state.cycles;
             let samples_this_block = if cycles_left < 2 * CYCLES_PER_SAMPLE {
                 1
             } else {
@@ -502,7 +483,7 @@ impl Emulator<'_> {
                 'loop7: while (sample_i < samples_this_block) {
                     {
                         let mut shifter: i32 =
-                            (self.pcm.ram2[30i32 as usize][10i32 as usize] as i32);
+                            (self.state.ram2[30i32 as usize][10i32 as usize] as i32);
                         let mut xr: i32 = ((((((shifter).wrapping_shr(0i32 as u32))
                             ^ ((shifter).wrapping_shr(1i32 as u32)))
                             ^ ((shifter).wrapping_shr(7i32 as u32)))
@@ -510,39 +491,41 @@ impl Emulator<'_> {
                             & 1i32);
                         shifter = (((shifter).wrapping_shr(1i32 as u32))
                             | ((xr).wrapping_shl(15i32 as u32)));
-                        self.pcm.ram2[30i32 as usize][10i32 as usize] = (shifter as u16);
-                        self.pcm.accum_l = (addclip20(
-                            (self.pcm.accum_l as u32),
-                            self.pcm.ram1[30i32 as usize][0i32 as usize],
+                        self.state.ram2[30i32 as usize][10i32 as usize] = (shifter as u16);
+                        self.state.accum_l = (addclip20(
+                            (self.state.accum_l as u32),
+                            self.state.ram1[30i32 as usize][0i32 as usize],
                             (0i32 as u32),
                         ) as i32);
-                        self.pcm.accum_r = (addclip20(
-                            (self.pcm.accum_r as u32),
-                            self.pcm.ram1[30i32 as usize][1i32 as usize],
+                        self.state.accum_r = (addclip20(
+                            (self.state.accum_r as u32),
+                            self.state.ram1[30i32 as usize][1i32 as usize],
                             (0i32 as u32),
                         ) as i32);
                         let mut noise_mask: i32 = 0i32;
                         let mut orval: i32 = 0i32;
-                        self.pcm.ram1[30i32 as usize][2i32 as usize] = addclip20(
-                            (self.pcm.accum_l as u32),
+                        self.state.ram1[30i32 as usize][2i32 as usize] = addclip20(
+                            (self.state.accum_l as u32),
                             ((orval | (shifter & noise_mask)) as u32),
                             (0i32 as u32),
                         );
-                        self.pcm.ram1[30i32 as usize][4i32 as usize] = addclip20(
-                            (self.pcm.accum_r as u32),
+                        self.state.ram1[30i32 as usize][4i32 as usize] = addclip20(
+                            (self.state.accum_r as u32),
                             ((orval | (shifter & noise_mask)) as u32),
                             (0i32 as u32),
                         );
-                        self.pcm.ram1[30i32 as usize][0i32 as usize] =
-                            ((self.pcm.accum_l & WRITE_MASK) as u32);
-                        self.pcm.ram1[30i32 as usize][1i32 as usize] =
-                            ((self.pcm.accum_r & WRITE_MASK) as u32);
-                        let mut outL: i32 =
-                            (((self.pcm.ram1[30i32 as usize][2i32 as usize] & (!WRITE_MASK as u32))
-                                .wrapping_shl(12i32 as u32)) as i32);
-                        let mut outR: i32 =
-                            (((self.pcm.ram1[30i32 as usize][4i32 as usize] & (!WRITE_MASK as u32))
-                                .wrapping_shl(12i32 as u32)) as i32);
+                        self.state.ram1[30i32 as usize][0i32 as usize] =
+                            ((self.state.accum_l & WRITE_MASK) as u32);
+                        self.state.ram1[30i32 as usize][1i32 as usize] =
+                            ((self.state.accum_r & WRITE_MASK) as u32);
+                        let mut outL: i32 = (((self.state.ram1[30i32 as usize][2i32 as usize]
+                            & (!WRITE_MASK as u32))
+                            .wrapping_shl(12i32 as u32))
+                            as i32);
+                        let mut outR: i32 = (((self.state.ram1[30i32 as usize][4i32 as usize]
+                            & (!WRITE_MASK as u32))
+                            .wrapping_shl(12i32 as u32))
+                            as i32);
                         let mut tt: [i32; 2] = [outL, outR];
                         self.post_sample(tt);
                         xr = ((((((shifter).wrapping_shr(0i32 as u32))
@@ -552,45 +535,48 @@ impl Emulator<'_> {
                             & 1i32);
                         shifter = (((shifter).wrapping_shr(1i32 as u32))
                             | ((xr).wrapping_shl(15i32 as u32)));
-                        self.pcm.accum_l = (addclip20(
-                            (self.pcm.accum_l as u32),
-                            self.pcm.ram1[30i32 as usize][0i32 as usize],
+                        self.state.accum_l = (addclip20(
+                            (self.state.accum_l as u32),
+                            self.state.ram1[30i32 as usize][0i32 as usize],
                             (0i32 as u32),
                         ) as i32);
-                        self.pcm.accum_r = (addclip20(
-                            (self.pcm.accum_r as u32),
-                            self.pcm.ram1[30i32 as usize][1i32 as usize],
+                        self.state.accum_r = (addclip20(
+                            (self.state.accum_r as u32),
+                            self.state.ram1[30i32 as usize][1i32 as usize],
                             (0i32 as u32),
                         ) as i32);
-                        self.pcm.ram1[30i32 as usize][3i32 as usize] = addclip20(
-                            (self.pcm.accum_l as u32),
+                        self.state.ram1[30i32 as usize][3i32 as usize] = addclip20(
+                            (self.state.accum_l as u32),
                             ((orval | (shifter & noise_mask)) as u32),
                             (0i32 as u32),
                         );
-                        self.pcm.ram1[30i32 as usize][5i32 as usize] = addclip20(
-                            (self.pcm.accum_r as u32),
+                        self.state.ram1[30i32 as usize][5i32 as usize] = addclip20(
+                            (self.state.accum_r as u32),
                             ((orval | (shifter & noise_mask)) as u32),
                             (0i32 as u32),
                         );
-                        self.pcm.ram2[30i32 as usize][10i32 as usize] = (shifter as u16);
-                        self.pcm.ram1[30i32 as usize][0i32 as usize] =
-                            ((self.pcm.accum_l & WRITE_MASK) as u32);
-                        self.pcm.ram1[30i32 as usize][1i32 as usize] =
-                            ((self.pcm.accum_r & WRITE_MASK) as u32);
-                        tt[0i32 as usize] =
-                            (((self.pcm.ram1[30i32 as usize][3i32 as usize] & (!WRITE_MASK as u32))
-                                .wrapping_shl(12i32 as u32)) as i32);
-                        tt[1i32 as usize] =
-                            (((self.pcm.ram1[30i32 as usize][5i32 as usize] & (!WRITE_MASK as u32))
-                                .wrapping_shl(12i32 as u32)) as i32);
+                        self.state.ram2[30i32 as usize][10i32 as usize] = (shifter as u16);
+                        self.state.ram1[30i32 as usize][0i32 as usize] =
+                            ((self.state.accum_l & WRITE_MASK) as u32);
+                        self.state.ram1[30i32 as usize][1i32 as usize] =
+                            ((self.state.accum_r & WRITE_MASK) as u32);
+                        tt[0i32 as usize] = (((self.state.ram1[30i32 as usize][3i32 as usize]
+                            & (!WRITE_MASK as u32))
+                            .wrapping_shl(12i32 as u32))
+                            as i32);
+                        tt[1i32 as usize] = (((self.state.ram1[30i32 as usize][5i32 as usize]
+                            & (!WRITE_MASK as u32))
+                            .wrapping_shl(12i32 as u32))
+                            as i32);
                         self.post_sample(tt);
                     }
                     {
-                        if !(self.pcm.nfs != 0) {
-                            self.pcm.tv_counter =
-                                (self.pcm.ram2[31i32 as usize][8i32 as usize] as u32);
+                        if !(self.state.nfs != 0) {
+                            self.state.tv_counter =
+                                (self.state.ram2[31i32 as usize][8i32 as usize] as u32);
                         }
-                        self.pcm.tv_counter = (((self.pcm.tv_counter).wrapping_sub((1i32 as u32)))
+                        self.state.tv_counter = (((self.state.tv_counter)
+                            .wrapping_sub((1i32 as u32)))
                             & (16383i32 as u32));
                     }
                     let (mut rcadd, mut rcadd2) = ([0; 6], [0; 6]);
@@ -612,7 +598,7 @@ impl Emulator<'_> {
                             let pitch = if let Some(pitch) = cached {
                                 pitch
                             } else {
-                                snapshot = self.pcm.ram2.map(|row| row[0]);
+                                snapshot = self.state.ram2.map(|row| row[0]);
                                 &snapshot
                             };
 
@@ -626,8 +612,8 @@ impl Emulator<'_> {
                             } else {
                                 upper.trailing_zeros() as usize
                             };
-                            let (voices1, effects1) = self.pcm.ram1.split_at_mut(28);
-                            let (voices2, effects2) = self.pcm.ram2.split_at_mut(28);
+                            let (voices1, effects1) = self.state.ram1.split_at_mut(28);
+                            let (voices2, effects2) = self.state.ram2.split_at_mut(28);
                             let (ram1_a, ram1_b) = voices1[..voice_slots].split_at_mut(split);
                             let (ram2_a, ram2_b) = voices2[..voice_slots].split_at_mut(split);
                             let (out_a, out_b) = results[..voice_slots].split_at_mut(split);
@@ -641,17 +627,17 @@ impl Emulator<'_> {
                             let batch = VoiceInputs {
                                 waves: self.waves,
                                 pitch,
-                                nfs: self.pcm.nfs != 0,
-                                tv_counter: self.pcm.tv_counter,
+                                nfs: self.state.nfs != 0,
+                                tv_counter: self.state.tv_counter,
                             };
                             let mut effects = PcmEffects {
                                 ram1: effects1,
                                 step: pitch[(effects2[3][7] & 31) as usize],
                                 ram2: effects2,
-                                eram: &mut self.pcm.eram,
-                                rcsum: &mut self.pcm.rcsum,
-                                tv_counter: self.pcm.tv_counter,
-                                nfs: self.pcm.nfs,
+                                eram: &mut self.state.eram,
+                                rcsum: &mut self.state.rcsum,
+                                tv_counter: self.state.tv_counter,
+                                nfs: self.state.nfs,
                             };
                             let mut shared = || {
                                 (rcadd, rcadd2) = effects.render();
@@ -696,13 +682,12 @@ impl Emulator<'_> {
                                     let index = slot as usize;
                                     let (sampl, sampr, rc0, rc1, irq) = self.live.results[index];
                                     {
-                                        if irq && self.pcm.irq_assert == 0 {
-                                            if self.pcm.nfs != 0 {
-                                                self.pcm.ram2[index][8] |= 0x4000;
+                                        if irq && self.state.irq_assert == 0 {
+                                            if self.state.nfs != 0 {
+                                                self.state.ram2[index][8] |= 0x4000;
                                             }
-                                            self.pcm.irq_assert = 1;
-                                            self.pcm.irq_channel = slot as u32;
-                                            self.MCU_GA_SetGAInt(5, 1);
+                                            self.state.irq_assert = 1;
+                                            self.state.irq_channel = slot as u32;
                                         }
                                         send0 = mix20(send0, rc0);
                                         send1 = mix20(send1, rc1);
@@ -731,20 +716,20 @@ impl Emulator<'_> {
                         span!(27);
                         right = mix20(right, rcadd[5]);
                         send1 = mix20(send1, rcadd2[5]);
-                        self.pcm.ram1[31][1] = left as u32 & 0xfffff;
-                        self.pcm.ram1[31][3] = right as u32 & 0xfffff;
+                        self.state.ram1[31][1] = left as u32 & 0xfffff;
+                        self.state.ram1[31][3] = right as u32 & 0xfffff;
                         span!(28);
-                        self.pcm.accum_l = left & 0xfffff;
-                        self.pcm.accum_r = right & 0xfffff;
-                        self.pcm.rcsum[0] = send0 & 0xfffff;
-                        self.pcm.rcsum[1] = send1 & 0xfffff;
+                        self.state.accum_l = left & 0xfffff;
+                        self.state.accum_r = right & 0xfffff;
+                        self.state.rcsum[0] = send0 & 0xfffff;
+                        self.state.rcsum[1] = send1 & 0xfffff;
                     }
-                    if (self.pcm.nfs != 0) {
-                        self.pcm.ram2[31i32 as usize][7i32 as usize] =
-                            (((self.pcm.ram2[31i32 as usize][7i32 as usize] as i32) | 32i32)
+                    if (self.state.nfs != 0) {
+                        self.state.ram2[31i32 as usize][7i32 as usize] =
+                            (((self.state.ram2[31i32 as usize][7i32 as usize] as i32) | 32i32)
                                 as u16);
                     }
-                    self.pcm.nfs = (1i32 as u32);
+                    self.state.nfs = (1i32 as u32);
                     {
                         sample_i = sample_i.wrapping_add(1);
                         sample_i
@@ -752,7 +737,7 @@ impl Emulator<'_> {
                 }
             }
             ();
-            self.pcm.cycles = (self.pcm.cycles)
+            self.state.cycles = (self.state.cycles)
                 .wrapping_add((samples_this_block as u64).wrapping_mul((CYCLES_PER_SAMPLE as u64)));
         }
     }
@@ -1952,13 +1937,13 @@ fn scale_latch_can_change_without_a_tap_crossing() {
 #[test]
 fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
     let waves = [0; 256];
-    let mut em = Emulator::new(&[], &[], &waves);
+    let mut em = Pcm::new(&waves);
     let render = |a: PcmVoiceBatch<'_>, b: PcmVoiceBatch<'_>| {
         a.render();
         b.render();
     };
     for slot in [0, 12, 27] {
-        em.pcm.ram2[slot][4] = 0x100;
+        em.state.ram2[slot][4] = 0x100;
     }
     em.pcm_update_live(1, 3, render);
     for slot in [0, 12, 27] {
@@ -1967,17 +1952,17 @@ fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
 
     // Row 27 finishes. Row 0 is a release tail and gets stolen.
     // Selection can change even when no render is due.
-    em.pcm.ram2[27][4] = 0;
-    em.pcm.ram2[0][4] = 0;
-    em.pcm.ram2[0][10] = 1;
-    em.pcm_update_live(em.pcm.cycles, 1, render);
+    em.state.ram2[27][4] = 0;
+    em.state.ram2[0][4] = 0;
+    em.state.ram2[0][10] = 1;
+    em.pcm_update_live(em.state.cycles, 1, render);
     assert_eq!(em.live.stolen, 1);
-    em.pcm_update_live(em.pcm.cycles + 1, 1, render);
+    em.pcm_update_live(em.state.cycles + 1, 1, render);
     assert_eq!(em.live_voice_mask(), 1 << 12);
     assert_eq!(em.live.results, [VoiceMix::default(); 28]);
-    assert_eq!(em.pcm.irq_assert, 0);
+    assert_eq!(em.state.irq_assert, 0);
     assert_eq!(
-        (em.pcm.accum_l, em.pcm.accum_r, em.pcm.rcsum),
+        (em.state.accum_l, em.state.accum_r, em.state.rcsum),
         (0, 0, [0; 2])
     );
 
@@ -1990,7 +1975,7 @@ fn dropped_rows_cannot_replay_samples_sends_or_irqs() {
 #[cfg(test)]
 #[test]
 fn pitch_follows_ram2_commit_and_reset() {
-    let mut em = Emulator::new(&[], &[], &[]);
+    let mut em = Pcm::new(&[]);
     for slot in 0..32 {
         em.PCM_Write(0x3e, slot);
         em.PCM_Write(0x10, 0xab);
@@ -1998,8 +1983,8 @@ fn pitch_follows_ram2_commit_and_reset() {
         em.PCM_Write(0x11, slot + 1);
         assert_eq!(em.live.pitch[slot as usize], 0xab01 + u16::from(slot));
     }
-    em.pcm.ram2[31][7] = 30;
-    assert_eq!(PcmEffects::new(&mut em.pcm).step, 0xab1f);
+    em.state.ram2[31][7] = 30;
+    assert_eq!(PcmEffects::new(&mut em.state).step, 0xab1f);
     em.PCM_Reset();
     assert_eq!(em.live.pitch, [0; 32]);
 }
@@ -2007,7 +1992,7 @@ fn pitch_follows_ram2_commit_and_reset() {
 #[cfg(test)]
 #[test]
 fn routing_follows_ram2_commit_and_reset() {
-    let mut em = Emulator::new(&[], &[], &[]);
+    let mut em = Pcm::new(&[]);
     em.PCM_Write(0x3e, 27);
     em.PCM_Write(0x12, 0x80);
     assert_eq!(em.live.routes[27], [0, 0]);
@@ -2015,7 +2000,7 @@ fn routing_follows_ram2_commit_and_reset() {
     em.PCM_Write(0x14, 1);
     em.PCM_Write(0x15, 0xff);
     assert_eq!(em.live.routes[27], [(-128 << 16) | 127, 0x1ffff]);
-    assert_eq!(em.pcm.ram2[27][1..3], [0x807f, 0x1ff]);
+    assert_eq!(em.state.ram2[27][1..3], [0x807f, 0x1ff]);
     em.PCM_Reset();
     assert_eq!(em.live.routes[27], [0, 0]);
 }
@@ -2025,8 +2010,8 @@ fn routing_follows_ram2_commit_and_reset() {
 fn effects_and_voices_can_run_concurrently() {
     extern crate std;
     let waves = [0x51; 256];
-    let mut serial = Emulator::new(&[], &[], &waves);
-    let mut parallel = Emulator::new(&[], &[], &waves);
+    let mut serial = Pcm::new(&waves);
+    let mut parallel = Pcm::new(&waves);
     let mut seed = 0x31415926u32;
     let mut random = || {
         seed ^= seed << 13;
@@ -2035,27 +2020,27 @@ fn effects_and_voices_can_run_concurrently() {
         seed
     };
     for nfs in [0, 1] {
-        serial.pcm.nfs = nfs;
-        serial.pcm.voice_mask = (1 << 28) - 1;
-        serial.pcm.voice_mask_pending = serial.pcm.voice_mask;
-        for row in &mut serial.pcm.ram1 {
+        serial.state.nfs = nfs;
+        serial.state.voice_mask = (1 << 28) - 1;
+        serial.state.voice_mask_pending = serial.state.voice_mask;
+        for row in &mut serial.state.ram1 {
             for word in row {
                 *word = random() & 0xfffff;
             }
         }
-        for row in &mut serial.pcm.ram2 {
+        for row in &mut serial.state.ram2 {
             for word in row {
                 *word = random() as u16;
             }
         }
-        for word in &mut serial.pcm.eram {
+        for word in &mut serial.state.eram {
             *word = random() as u16;
         }
-        parallel.pcm = serial.pcm;
+        parallel.state = serial.state;
         parallel.frames = serial.frames;
         parallel.checksum = serial.checksum;
         for _ in 0..32 {
-            let target = serial.pcm.cycles + 1;
+            let target = serial.state.cycles + 1;
             serial.pcm_update_with_workers(target, 28, |a, b| {
                 a.render();
                 b.render();
@@ -2067,7 +2052,7 @@ fn effects_and_voices_can_run_concurrently() {
                     worker.join().unwrap();
                 });
             });
-            assert_eq!(serial.pcm, parallel.pcm);
+            assert_eq!(serial.state, parallel.state);
             assert_eq!(serial.checksum, parallel.checksum);
             assert_eq!(serial.frames, parallel.frames);
         }

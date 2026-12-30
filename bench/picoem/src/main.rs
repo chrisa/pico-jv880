@@ -58,14 +58,14 @@ fn main() {
     for &slots in caps {
         // SRAM halfword index -> (instruction visits, modeled cycles) per core.
         let mut counts = profile.then(|| vec![[(0u64, 0u64); 2]; 520 * 512]);
-        let mut reference = jv880_core::Emulator::new(&[], &[], &waves);
-        reference.pcm = pcm;
+        let mut reference = jv880_pcm::Pcm::new(&waves);
+        reference.state = pcm;
         restore::live_registers(&mut reference);
-        assert!(reference.pcm == pcm);
+        assert!(reference.state == pcm);
         // When every active row is selected we can independently check the live
         // route cache against the path that reads coefficients from RAM2.
-        let mut direct = jv880_core::Emulator::new(&[], &[], &waves);
-        direct.pcm = pcm;
+        let mut direct = jv880_pcm::Pcm::new(&waves);
+        direct.state = pcm;
         let mut checksum = 0u64;
         let mut sim = Emulator::new(Config {
             sys_clk_hz: 400_000_000,
@@ -90,17 +90,17 @@ fn main() {
             if i == 16 {
                 trace = trace_address.map(|address| timeline::Timeline::new(address, &sim));
             }
-            reference.pcm_update_live(reference.pcm.cycles + 1, slots as usize, |a, b| {
+            reference.pcm_update_live(reference.state.cycles + 1, slots as usize, |a, b| {
                 a.render();
                 b.render()
             });
             if slots == tones {
-                direct.PCM_Update(direct.pcm.cycles + 1);
+                direct.PCM_Update(direct.state.cycles + 1);
                 assert_eq!(
                     reference.output, direct.output,
                     "direct register lookup at step {i}"
                 );
-                assert!(reference.pcm == direct.pcm, "chip state at step {i}");
+                assert!(reference.state == direct.state, "chip state at step {i}");
             }
             while sim.peek(report + 12) == 2 * i {
                 if let Some(counts) = counts.as_mut().filter(|_| i >= 16) {

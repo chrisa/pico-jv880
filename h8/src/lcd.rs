@@ -33,9 +33,8 @@
  */
 // PCM implementation also includes the 2026 refactoring by Gene J.B. (Sterr1).
 // Initial translation from the local C++ core; see tools/port_core.py.
-use crate::pcm_helpers::*;
 use crate::{constants::*, state::*};
-impl Emulator<'_> {
+impl H8<'_> {
     #[inline]
     pub fn LCD_Enable(&mut self, mut enable: u32) {
         self.lcd.lcd_enable = (enable as u8);

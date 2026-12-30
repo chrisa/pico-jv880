@@ -1,6 +1,6 @@
+#![no_std]
 //! Synchronous H8-to-PCM register bus. The step command is the clock boundary:
 //! all register accesses before it are applied before the next PCM sample pair.
-use crate::Emulator;
 
 pub const CYCLES_PER_STEP: u64 = 625;
 pub const FRAMES_PER_STEP: u64 = 2;
@@ -60,88 +60,6 @@ pub trait PcmLink {
 
     fn exchange_at(&mut self, command: Command, _cycle: u64) -> Reply {
         self.exchange(command)
-    }
-}
-
-impl<'a> Emulator<'a> {
-    pub fn attach_pcm_link(&mut self, link: &'a mut dyn PcmLink) {
-        self.pcm_link = Some(link);
-    }
-
-    pub fn remote_pcm_command(&mut self, command: Command) -> Option<u8> {
-        let reply = self
-            .pcm_link
-            .as_deref_mut()?
-            .exchange_at(command, self.mcu.cycles);
-        let value = i32::from(reply.irq);
-        if value != self.ga_int[5] {
-            self.MCU_GA_SetGAInt(5, value);
-        }
-        Some(reply.data)
-    }
-
-    pub(crate) fn remote_pcm_step(&mut self) -> bool {
-        if self.pcm_link.is_none() {
-            return false;
-        }
-        while self.pcm.cycles < self.mcu.cycles {
-            self.remote_pcm_command(Command::Step);
-            self.pcm.cycles += CYCLES_PER_STEP;
-            self.frames += FRAMES_PER_STEP;
-        }
-        true
-    }
-
-    pub fn remote_pcm_checksum(&mut self) -> Option<u32> {
-        let mut bytes = [0; 4];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = self.remote_pcm_command(Command::ChecksumByte(index as u8))?;
-        }
-        Some(u32::from_le_bytes(bytes))
-    }
-}
-
-/// Apply the wire operation to the PCM owner. The render callback keeps the
-/// transport independent of single-core, split-core and host scheduling.
-pub fn serve(
-    em: &mut Emulator<'_>,
-    slots: &mut usize,
-    command: Command,
-    render_step: impl FnOnce(&mut Emulator<'_>, u64, usize),
-) -> Reply {
-    let data = match command {
-        Command::Reset => {
-            em.PCM_Reset();
-            em.frames = 0;
-            em.checksum = 0;
-            em.ga_int[5] = 0;
-            *slots = 28;
-            0
-        }
-        Command::Step => {
-            render_step(em, em.pcm.cycles + CYCLES_PER_STEP, *slots);
-            0
-        }
-        Command::ClearChecksum => {
-            em.checksum = 0;
-            0
-        }
-        Command::ClearTiming => 0,
-        Command::Read(reg) => em.PCM_Read(reg.into()),
-        Command::Write(reg, data) => {
-            em.PCM_Write(reg.into(), data);
-            0
-        }
-        Command::ChecksumByte(index) => em.checksum.to_le_bytes()[index as usize],
-        Command::TimingByte(_) => 0,
-        Command::VoiceSlots(count) => {
-            *slots = count as usize;
-            0
-        }
-    };
-    Reply {
-        data,
-        irq: em.ga_int[5] != 0,
     }
 }
 

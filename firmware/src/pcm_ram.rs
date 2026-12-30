@@ -8,14 +8,14 @@ mod i2s;
 mod pcm_async;
 mod pcm_dual;
 mod spi_wire;
-use jv880_core::Emulator;
+use jv880_pcm::Pcm;
 use rtt_target::{rprintln, rtt_init_print};
 
 include!(concat!(env!("OUT_DIR"), "/pcm_snapshot.rs"));
 
 const WAVE_BYTES: usize = 4 * 1024 * 1024;
 const WAVE_BASE: *const u8 = 0x1000_0000 as *const u8;
-static mut EMULATOR: Emulator<'static> = Emulator::new(&[], &[], &[]);
+static mut EMULATOR: Pcm<'static> = Pcm::new(&[]);
 
 fn wave_flash() -> &'static [u8] {
     let modes = [(3, 100_000_000), (2, 100_000_000), (0, 50_000_000)];
@@ -95,15 +95,15 @@ mod restore;
 #[cfg(feature = "pcm-picoem")]
 #[no_mangle]
 pub extern "C" fn benchmark(slots: usize) -> ! {
-    use jv880_core::state::PcmState;
+    use jv880_pcm::state::PcmState;
     let em = unsafe { &mut *core::ptr::addr_of_mut!(EMULATOR) };
     em.waves = unsafe { core::slice::from_raw_parts(WAVE_BASE, WAVE_BYTES) };
-    em.pcm = include!(concat!(env!("OUT_DIR"), "/chord.rs"));
+    em.state = include!(concat!(env!("OUT_DIR"), "/chord.rs"));
     restore::live_registers(em);
     loop {
-        em.pcm_update_live(em.pcm.cycles + 1, slots, pcm_dual::render);
+        em.pcm_update_live(em.state.cycles + 1, slots, pcm_dual::render);
         #[cfg(feature = "pcm-profile")]
-        jv880_core::pcm_trace_stage(0, 6);
+        jv880_pcm::pcm_trace_stage(0, 6);
         unsafe {
             core::ptr::write_volatile(
                 core::ptr::addr_of_mut!(REPORT),

@@ -31,6 +31,19 @@ and stage.
 
 ## Technical details
 
+The workspace separates emulation from the board implementation:
+
+| Directory | Crate | Responsibility |
+|---|---|---|
+| `h8/` | `jv880-h8` | H8 CPU, memory map, timers, UART and front-panel/LCD emulation |
+| `pcm/` | `jv880-pcm` | PCM registers, voices, effects and sample generation |
+| `bus/` | `jv880-bus` | Register bus interface and timed packet encoding |
+| `firmware/` | `jv880-firmware` | Board entry points, SPI/DMA, I2S, GPIO and multicore scheduling |
+| `xtask/` | `jv880` | Host build and programming tools |
+
+The emulation crates are `no_std` and depend only on the shared bus crate.
+Host fixtures connect H8 and PCM through an in-memory bus adapter.
+
 One Pico 2 emulates the H8 controller, with emulation on core 1 and SPI, MIDI
 and LCD handling on core 0. The other handles PCM synthesis with 28 tones,
 per-voice SRAM waveform windows, Cortex-M33 DSP arithmetic and a 13/15 voice

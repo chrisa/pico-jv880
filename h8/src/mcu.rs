@@ -33,9 +33,8 @@
  */
 // PCM implementation also includes the 2026 refactoring by Gene J.B. (Sterr1).
 // Initial translation from the local C++ core; see tools/port_core.py.
-use crate::pcm_helpers::*;
 use crate::{constants::*, state::*};
-impl Emulator<'_> {
+impl H8<'_> {
     // Almost all held-note execution is in ROM1. Keep the paged ROM2
     // mapping and intro patch out of the common instruction fetch.
     #[cold]
@@ -49,7 +48,7 @@ impl Emulator<'_> {
     pub fn MCU_ReadCodeAdvance(&mut self) -> u8 {
         #[cfg(feature = "trace")]
         {
-            self.trace_fetches += 1;
+            self.trace_fetches = self.trace_fetches.wrapping_add(1);
         }
         let pc = self.mcu.pc;
         let byte = if self.mcu.cp == 0 {
@@ -1235,9 +1234,9 @@ impl Emulator<'_> {
         self.MCU_Init();
 
         self.MCU_Reset();
-        self.PCM_Reset();
+        self.pcm_cycles = 0;
 
-        self.remote_pcm_command(crate::pcm_link::Command::Reset);
+        self.pcm_command(jv880_bus::Command::Reset);
         self.TIMER_Reset();
     }
 }

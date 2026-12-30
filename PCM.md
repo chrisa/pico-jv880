@@ -14,23 +14,23 @@ The two DAC samples come from the **previous** accumulation, with low-bit feedba
 
 ### Control and I/O
 
-* [H8 transfer](firmware/src/h8_io.rs) clocks a [16 × 16-bit packet](core/src/pcm_link.rs) carrying up to seven timed writes. Both ends use DMA for the request. PCM polls completion, queues writes, pushes three reply halfwords by CPU, drains dummy RX and rearms. H8 uses DMA again for the reply. READY gates the phases. This is already interrupt-free on the PCM side. GP20 carries the emulated chip IRQ.
-* [Register accesses](core/src/pcm.rs) include staged RAM values, key masks, waveform byte lookup and read latches. Reads wait for earlier writes and their timestamp. Reads at 0–3 commit pending masks, 0x3e acknowledges IRQ and 0x3f returns the wave byte. A write acknowledgement can precede execution.
+* [H8 transfer](firmware/src/h8_io.rs) clocks a [16 × 16-bit packet](bus/src/lib.rs) carrying up to seven timed writes. Both ends use DMA for the request. PCM polls completion, queues writes, pushes three reply halfwords by CPU, drains dummy RX and rearms. H8 uses DMA again for the reply. READY gates the phases. This is already interrupt-free on the PCM side. GP20 carries the emulated chip IRQ.
+* [Register accesses](pcm/src/pcm.rs) include staged RAM values, key masks, waveform byte lookup and read latches. Reads wait for earlier writes and their timestamp. Reads at 0–3 commit pending masks, 0x3e acknowledges IRQ and 0x3f returns the wave byte. A write acknowledgement can precede execution.
 * [I²S](firmware/src/i2s.rs) averages signed 16-bit channels with upward rounding, tracks peak, stalls and drops, then tries one FIFO push. PIO0 SM0 already shifts the bits and generates both clocks. Payload is 128 kB/s.
 
 ### Compute and storage
 
-[Selection](core/src/pcm.rs) scans 28 rows, preferring to steal old release tails. [Core 1](firmware/src/pcm_dual.rs) starts rendering while core 0 processes effects. Core 0 then renders its smaller tone batch. The workers share a 32-entry pitch snapshot and own disjoint state rows. Each runs its rows sequentially. The default split assigns one fewer than half the selected tones to core 0, with the remainder on core 1.
+[Selection](pcm/src/pcm.rs) scans 28 rows, preferring to steal old release tails. [Core 1](firmware/src/pcm_dual.rs) starts rendering while core 0 processes effects. Core 0 then renders its smaller tone batch. The workers share a 32-entry pitch snapshot and own disjoint state rows. Each runs its rows sequentially. The default split assigns one fewer than half the selected tones to core 0, with the remainder on core 1.
 
 | Per selected row | Shape and dependencies | At 28 per step |
 |---|---|---|
 | Address generator | 20-bit offset, 4 bank bits, 14-bit fractional phase, 7-bit interpolation index, loop/reverse/IRQ tests | 28 state transitions |
 | [Flash](firmware/src/pcm_ram.rs) | Four signed delta bytes and an optional byte selecting a 4-bit scale, unmapped banks return zero | 112–140 logical bytes |
-| [Reconstruction](core/src/pcm.rs) | Up to four rounded saturating reference updates and three interpolation table products | 84 interpolation products |
+| [Reconstruction](pcm/src/pcm.rs) | Up to four rounded saturating reference updates and three interpolation table products | 84 interpolation products |
 | Filter and envelopes | Recursive filter state, three inlined calc_tv updates with a shared 1 KiB speed table and 15-bit levels, two successive gain stages | 84 envelope calls |
 | Pan and sends | Signed 20-bit sample × four signed 8-bit coefficients | 28 × 4 i32 results plus IRQ flags |
 
-[Shared work](core/src/pcm.rs) includes packed effect RAM reads and writes, modulation, feedback and return taps. The [mixer](core/src/pcm.rs) always visits all 28 rows. It rounds and saturates each addition to 20 bits, inserts effects at specific slots and accepts the first eligible IRQ. Independent partial sums can change clipping.
+[Shared work](pcm/src/pcm.rs) includes packed effect RAM reads and writes, modulation, feedback and return taps. The [mixer](pcm/src/pcm.rs) always visits all 28 rows. It rounds and saturates each addition to 20 bits, inserts effects at specific slots and accepts the first eligible IRQ. Independent partial sums can change clipping.
 
 ## What to try first
 
@@ -39,7 +39,7 @@ At 400 MHz there are 12,500 elapsed cycles per step. Core 0 runs effects alongsi
 1. Measure selection, output/effects, dispatch, each batch, join wait, mix and SPI service separately with cycle counters. Compare 12 and 28 sustained tones, repeated versus distinct waves, high pitch, loop turns and register bursts. Track worst steps, late events and FIFO faults alongside averages. Compare the same timed trace against an uncapped scalar reference with matching row selection, including IRQ, latch and audio values.
 2. With `JV_PCM_WINDOW=1`, forward reads can now span two tagged lines. Both builds skip unused scale lookups. Measure XIP misses and bank contention on the board before trying DMA prefetch. See the [picoem comparison](docs/pcm-assessment.md).
 3. Measure the remaining preparation, join and ordered reduction with the timeline below. The effects overlap is implemented. Confirm the balance with other patches and register traffic.
-4. [Arithmetic](core/src/pcm_helpers.rs) already uses SSAT #20 in the local PCM ELF. The paired build enables pcm-m33-dsp for both direct XIP and SRAM windows. Two signed 20-bit lanes exceed one word. Safer packed candidates include unpacking deltas and averaging the two stereo frames. For a packed ceiling mean, take the per-lane arithmetic half of XOR and subtract it from OR using independent halfword subtraction. Check opposite extremes and negative odd sums. This only saves work once per step.
+4. [Arithmetic](pcm/src/pcm_helpers.rs) already uses SSAT #20 in the local PCM ELF. The paired build enables pcm-m33-dsp for both direct XIP and SRAM windows. Two signed 20-bit lanes exceed one word. Safer packed candidates include unpacking deltas and averaging the two stereo frames. For a packed ceiling mean, take the per-lane arithmetic half of XOR and subtract it from OR using independent halfword subtraction. Check opposite extremes and negative odd sums. This only saves work once per step.
 5. For regular SPI service, trial H8-clocked fixed slots carrying posted writes or idle padding and returning the previous completed response full duplex. Use alternating DMA buffers, explicit available space and a response-valid flag. Preserve read barriers and bound added latency. Measure burst demand before fixing slot frequency. A 16-word slot every step needs 8.192 Mbit/s before gaps. For audio, trial PIO TX DREQ-paced DMA only if jitter warrants buffering. Guard against stale replay and account for added latency. HSTX would replace serialization already handled by PIO and leaves the transform untouched.
 
 Peripheral reference [RP2350 datasheet](https://pip-assets.raspberrypi.com/categories/1214-rp2350/documents/RP-008373-DS-2-rp2350-datasheet.pdf).
@@ -60,7 +60,7 @@ Host run of the local ROMs using the batched core, 12 cycles per H8 instruction,
 
 ### Rolling SRAM experiment
 
-Build with `JV_PCM_WINDOW=1 cargo run -- --build-only` to enable [per-row windows](core/src/wave_window.rs). Leave the variable unset for direct XIP. Both use the PIO clock. Each row has a two-block sample ring indexed by block parity and a separate scale block. Full address tags cover jumps, reverse and bank changes. The 28 windows take 1,680 bytes with tags on the M33. A miss synchronously copies 16 bytes via XIP, with no DMA or speculative reads.
+Build with `JV_PCM_WINDOW=1 cargo run -- --build-only` to enable [per-row windows](pcm/src/wave_window.rs). Leave the variable unset for direct XIP. Both use the PIO clock. Each row has a two-block sample ring indexed by block parity and a separate scale block. Full address tags cover jumps, reverse and bank changes. The 28 windows take 1,680 bytes with tags on the M33. A miss synchronously copies 16 bytes via XIP, with no DMA or speculative reads.
 
 Replaying the trace through those tags gives 0.99 refills per step on average during sustain, 4 at p99 and 7 maximum. The 56-refill outlier was step zero only, with no rows selected by the live predicate. The all-row simulation filled 28 empty scale blocks and 28 sample blocks from one identical ROM block. Every subsequent step, including note attacks, needed at most seven refills. The windowed M33 build issues four word loads per refill, so the sustained trace averages 3.95 XIP word loads per step and peaks at 28. That early version checked tags for all 140 logical lookups. These are software copies, not measured flash bus transactions. The direct and windowed host builds produced identical stereo samples for 32,000 steps after the note-ons followed by 32,000 steps after the corresponding note-offs.
 
