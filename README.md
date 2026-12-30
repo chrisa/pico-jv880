@@ -1,18 +1,54 @@
 # Pico JV-880
 
-Standalone two-Pico-2 firmware extracted from mini-jv880.
+## Introduction
 
-Run `cargo run -- --build-only` to build, `cargo run` to program H8, or `cargo run -- --waveforms` to provision PCM flash through H8 first. Both boards must be powered and the debug probe connected to H8. The wiring below is sufficient: PCM needs neither USB nor a BOOTSEL press. Builds require the thumbv8m.main-none-eabihf Rust target and arm-none-eabi-objcopy; the probe-rs CLI is used to start and monitor normal H8 firmware.
+Pico JV-880 is a port of [mini-jv880](https://github.com/Sterr1/Mini-JV880pi)
+to two Raspberry Pi Pico 2 boards, running standalone firmware. It supports
+the base waveform ROMs, MIDI input and all front-panel inputs, with a
+correctly sized 24×2 character LCD.
 
-Waveform provisioning uses the probe-rs Rust library directly, with no GDB or Python dependency. The host streams the 4 MiB image through two 64 KiB SRAM buffers on H8 while H8 keeps running. H8 loads a dedicated SRAM flash worker onto PCM using GP10/GP11, then transfers each block over SWD. CRCs protect both transfers; PCM erases, programs and checks every word against its transfer buffer before acknowledging a block. Only after all 64 blocks pass does the host restore and start normal H8 firmware. Progress includes transfer and flash-operation timings. If interrupted, rerun `cargo run -- --waveforms` from the beginning. `cargo run -- --build-only --waveforms` builds both programming images without accessing hardware.
+Audio output is 32 kHz I2S. Support for other outputs is pending.
 
-Measured on the connected Pico debug probe at 4 MHz SWD: 77.5 seconds for streaming, programming and verifying all 4 MiB, excluding builds and loading H8 firmware. Both programming CPUs run at the rated 150 MHz. The host-to-H8 transfer takes 76.1 seconds and overlaps H8-to-PCM transfers and flash operations, so the host/probe link currently limits throughput.
+## Building and programming
 
-During provisioning, H8's LCD shows the current stage, verified block count, percentage and a progress bar. The bar advances only after PCM flash readback passes. H8's spare core updates the display independently of SWD transfers; failures leave an error code, flash offset and stage on screen. On success it shows `PCM verified 100% 64/64` until normal firmware takes over.
+Builds require the `thumbv8m.main-none-eabihf` Rust target,
+`arm-none-eabi-objcopy` and the `probe-rs` CLI. Place the ROM files in `roms/`,
+or set `JV_ROM_DIR` to their directory. ROM files are excluded from Git.
 
-Normal playback always uses 28 tones, per-voice SRAM waveform windows, M33 DSP arithmetic, dedicated PCM stacks and the fixed 13/15 voice split. The H8 uses its second core for emulation while core 0 handles SPI, MIDI and LCD. Experimental implementation switches have been removed.
+Power both boards and connect the debug probe to the H8 board, using the
+wiring below.
 
-Local ROMs are in roms/ and excluded from Git. JV_ROM_DIR overrides this directory. H8 defaults to 360 MHz / 1.30 V and PCM to 400 MHz / 1.50 V.
+- `cargo run -- --build-only` builds the firmware.
+- `cargo run` programs and starts the H8 board.
+- `cargo run -- --waveforms` provisions the PCM waveform flash, then starts
+  the firmware. If provisioning is interrupted, rerun this command.
+- `cargo run -- --build-only --waveforms` builds the programming images.
+
+The LCD shows waveform provisioning progress, including the verified block
+count and percentage. A successful transfer displays `PCM verified 100% 64/64`
+until normal firmware starts; failures display an error code, flash offset
+and stage.
+
+## Technical details
+
+One Pico 2 emulates the H8 controller, with emulation on core 1 and SPI, MIDI
+and LCD handling on core 0. The other handles PCM synthesis with 28 tones,
+per-voice SRAM waveform windows, Cortex-M33 DSP arithmetic and a 13/15 voice
+split between its cores. Playback clocks are 360 MHz at 1.30 V for H8 and
+400 MHz at 1.50 V for PCM.
+
+Waveform provisioning uses the probe-rs Rust library. The host streams the
+4 MiB image through two 64 KiB SRAM buffers on H8. H8 loads a flash worker
+onto PCM through GP10/GP11 and transfers blocks over SWD. CRCs protect the
+transfers, and PCM verifies each block by flash readback before acknowledging
+it. Both boards run at 150 MHz during programming.
+
+Provisioning takes about 78 seconds with a Pico debug probe at 4 MHz SWD,
+excluding builds and firmware loading.
+
+## Wiring
+
+### Controller and front panel
 
 | H8 GPIO | Connection |
 |---|---|
@@ -40,6 +76,7 @@ the direction. Buttons require eight consecutive 1 ms samples.
 Power the parallel LCD before resetting H8 so it sees the initialization
 sequence. Leave D0–D3 unconnected in four-bit mode.
 
+### Audio output
 
 | PCM Pico GPIO | Physical pin | MAX98357A |
 |---|---|---|
@@ -53,9 +90,35 @@ speaker outputs. Keep both speaker leads isolated from ground. See the
 [breakout wiring guide](https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/pinouts)
 for SD and gain settings.
 
+Check the LCD module supply, backlight and logic requirements. Power a KY-040
+encoder from 3.3 V; connect CLK to GP2, DT to GP3 and SW to GP12.
 
-The LCD uses four-bit parallel wiring. Check module supply, backlight and logic requirements. KY-040 encoder power goes to 3.3 V. Its CLK connects to GP2, DT to GP3 and SW to GP12.
+## Linux MIDI bridge
 
-The optional Linux keyboard bridge can be compiled with `cc -O2 -o out/midi-bridge midi_bridge.c -lasound`. Run it with the ALSA source name and UART path, for example `out/midi-bridge "Arturia KeyStep 37:0" /dev/ttyUSB0`. It exits when the keyboard disconnects.
+The optional Linux keyboard bridge connects an ALSA MIDI source to the UART
+input. Build it with `cc -O2 -o out/midi-bridge midi_bridge.c -lasound`, then
+run it with the ALSA source name and UART path, for example:
 
-This project retains the original emulator copyright and licence notices. See LICENSE and the notices in individual source files. ROM assets are supplied locally and are not included in the commit.
+```sh
+out/midi-bridge "Arturia KeyStep 37:0" /dev/ttyUSB0
+```
+
+It exits when the keyboard disconnects.
+
+## Licence
+
+This project retains the original emulator copyright and licence notices.
+See LICENSE and the notices in individual source files. ROM assets must be
+supplied locally.
+
+## Acknowledgements
+
+This project stands on the shoulders of giants. Special thanks to:
+
+- [Sterr1](https://github.com/Sterr1) for [Mini-JV880pi](https://github.com/Sterr1/Mini-JV880pi), from which this project was extracted
+- [giulioz](https://github.com/giulioz) for idea run Mini-JV880(Nuked-SC55) on Raspberry Pi
+- [plamikcho](https://github.com/plamikcho) for some modifications of [giulioz](https://github.com/giulioz) code
+- [nukeykt](https://github.com/nukeykt) for the [Nuked SC-55](https://github.com/nukeykt/Nuked-SC55) emulator, on which this synth is based on
+- [probonopd](https://github.com/probonopd) for [MiniDexed](https://github.com/probonopd/MiniDexed), which served as basis for this version
+- [rsta2](https://github.com/rsta2) for [Circle](https://github.com/rsta2/circle), the library to run code on bare metal Raspberry Pi (without a Linux kernel or operating system) and for the bulk of the MiniDexed code
+- [smuehlst](https://github.com/smuehlst) for [circle-stdlib](https://github.com/smuehlst/circle-stdlib), a version with Standard C and C++ library support
